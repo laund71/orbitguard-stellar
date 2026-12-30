@@ -5,5 +5,12 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "stellar-sdk": ["@stellar/stellar-sdk"],
+        },
+      },
+    },
   },
 });

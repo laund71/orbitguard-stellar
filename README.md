@@ -1,164 +1,130 @@
-# OrbitGuard
+# OrbitGuard — On-Chain AI Agent Spending-Policy Vault & x402 Rails on Stellar
 
-**On-chain spending-policy vault & x402 payment rails for AI agents on Stellar (Protocol 30 "Bell").**
+> **Give an AI agent a spending limit, not your wallet.**
+> Live Testnet Dashboard: **https://orbitguard-stellar-dashboard.danielbinder92677.workers.dev/**
+> Live Soroban Contract (Protocol 30): [`CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK`](https://stellar.expert/explorer/testnet/contract/CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK)
 
-OrbitGuard lets an AI agent pay HTTP `402 Payment Required` APIs autonomously on Stellar without ever holding custody of the owner's treasury. Every payment is enforced on-chain by a Soroban smart contract before a single stroop moves: per-transaction cap, rolling UTC daily budget, merchant allowlist, 32-byte nonce replay protection, policy expiration, and an instant owner kill-switch.
-
----
-
-## Problem
-
-AI agents (coding assistants, MCP tools, research bots, trading agents) increasingly need to pay for data and API calls per request using **x402**. Today, giving an autonomous agent a raw Stellar keypair creates an unacceptable blast radius: a prompt injection, a runaway retry loop, or a malicious `402` server can drain the entire wallet in seconds. Off-chain client-side limits are not enough because the agent itself controls the client runtime.
-
-## Market Fit
-
-OrbitGuard targets two immediate audiences in Stellar's 2026 agentic-payments ecosystem:
-
-- **AI agent builders and operators** who want to fund an agent with XLM, USDC, EURC, or any SEP-41 token and sleep soundly knowing the agent can only spend up to $X per call, $Y per day, and only to approved merchants.
-- **Paid API providers (x402 sellers)** who want trustless, zero-intermediary settlement verification by querying a single on-chain `get_receipt(nonce)` view call on Stellar RPC.
+OrbitGuard is a Stellar Soroban smart-contract spending-policy vault paired with a standard **x402 v2** HTTP payment server, autonomous agent client, CLI, and live web dashboard. Owners lock XLM or allowlisted SEP-41 assets in an isolated policy vault with hard on-chain guardrails—per-transaction caps, daily budgets (**resets at UTC midnight**), merchant allowlists, expiration timestamps, and an emergency pause switch—so AI agents can pay for APIs autonomously without holding the owner's keys.
 
 ---
 
-## Live Web Dashboard (Read-Only Demo Mode + Optional Freighter)
+## Quick Start (One Command, $0, Zero Secrets)
 
-- **Live GitHub Pages App:** https://laund71.github.io/orbitguard-stellar/
-- **Run locally:** `make ui` (starts Vite dev server at `http://127.0.0.1:5173`)
-
-The dashboard reads live **Stellar Testnet** contract state directly from Soroban RPC with zero wallet required: inspect any policy ID, view vault balance, per-tx cap, remaining daily budget with UTC reset countdown, pause status, run live on-chain `is_merchant_allowed` and `get_receipt(nonce)` checks, browse live `pay_x402` RPC events with `stellar.expert` links, or optionally connect Freighter / Varial for owner pause controls.
-
-| Desktop (1440px) | Mobile (390px) |
-| --- | --- |
-| ![OrbitGuard Desktop Dashboard](docs/screenshots/desktop-1440.png) | ![OrbitGuard Mobile Dashboard](docs/screenshots/mobile-390.png) |
-
----
-
-## Architecture
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Owner as Owner Wallet
-    participant Vault as OrbitGuard Soroban Vault (Testnet)
-    participant Agent as AI Agent x402 Client
-    participant API as Paid HTTP x402 API Server
-
-    Owner->>Vault: create_policy(agent, token, per_tx, daily, deposit, allowlist)
-    Agent->>API: GET /api/v1/market-signal
-    API-->>Agent: HTTP 402 + PAYMENT-REQUIRED (amount, payTo, asset, nonce)
-    Agent->>Vault: pay_x402(policy_id, payTo, amount, nonce) [signed by agent]
-    Note over Vault: On-chain checks: agent auth, not paused,<br/>not expired, unused nonce, merchant allowed,<br/>amount <= per_tx, daily_spent + amount <= daily
-    Vault->>Vault: SEP-41 token.transfer(vault -> merchant) + save PaymentReceipt(nonce)
-    Vault-->>Agent: Confirmed Tx Hash + PaymentReceipt
-    Agent->>API: GET /api/v1/market-signal + X-PAYMENT (txHash, nonce, policyId)
-    API->>Vault: RPC simulate get_receipt(nonce)
-    Vault-->>API: PaymentReceipt { merchant, token, amount, paid_at }
-    API-->>Agent: HTTP 200 OK + PAYMENT-RESPONSE + paid JSON payload
-```
-
-### Repository Layout
-
-- `contracts/policy-vault/` — Soroban Rust smart contract (`soroban-sdk 30.0.0`, Protocol 30) and 22 unit tests
-- `web/` — Polished Vite + TypeScript live Testnet dashboard (Read-Only Demo Mode + optional Freighter)
-- `src/stellar/vaultClient.ts` — Typed `@stellar/stellar-sdk 17.4.0` Soroban RPC client and contract error mapper
-- `src/server/x402Server.ts` — HTTP `402 Payment Required` API server with live on-chain `get_receipt(nonce)` verification
-- `src/agent/agentClient.ts` — Autonomous x402 agent HTTP client backed by the Soroban policy vault
-- `src/cli/orbitguard.ts` — CLI (`demo`, `status`, `receipt`, `serve`)
-- `src/demo/runDemo.ts` — End-to-end 7-step live Stellar Testnet demo
-- `tests/x402.test.ts` — Automated TypeScript unit and HTTP 402 protocol tests
-
----
-
-## How to Run
-
-### Prerequisites
-
-- **Option A (fastest):** Node.js `>= 22.12` and npm (zero secrets required; ephemeral Testnet accounts are funded automatically via Friendbot).
-- **Option B (Docker only):** Docker + Docker Compose.
-- **For rebuilding/testing the Soroban contract:** Rust stable + `wasm32v1-none` target + Stellar CLI `30.0.1`.
-
-### One-Command Live Testnet Demo
+Requires **Node.js >= 22.12** with outbound internet access to Stellar Testnet RPC and Friendbot.
 
 ```bash
+git clone https://github.com/laund71/orbitguard-stellar.git
+cd orbitguard-stellar
 ./demo.sh
 ```
 
-Equivalent commands:
+### Sample Passing Output
 
-```bash
-make demo
-# or with Docker only:
-docker compose up --build --abort-on-container-exit
+```text
+[1/7] Funding fresh Testnet Owner, Agent, Approved Merchant, and Untrusted Merchant via Friendbot...
+[2/7] Owner creates isolated Policy Vault (6.0 XLM deposit, 2.0 XLM per-tx cap, 3.0 XLM daily cap)...
+[3/7] Scenario A: Agent pays 0.5 XLM for /api/v1/market-signal -> HTTP 200 OK (verified on-chain receipt)
+[4/7] Scenario B: Agent pays 0.8 XLM for /api/v1/alpha-feed -> HTTP 200 OK (verified on-chain receipt)
+[5/7] Scenario C: Agent attempts 5.0 XLM /api/v1/premium-report -> BLOCKED (ExceedsPerTxLimit)
+[6/7] Scenario D & E: Unapproved merchant -> BLOCKED (MerchantNotAllowed); Nonce replay -> HTTP 409 Conflict
+[7/7] Scenario F: Owner triggers emergency pause & withdraws remaining balance -> PolicyPaused + 0.00 XLM
+
+=========================== DEMO SUMMARY ===========================
+[PASS] Paid x402 API Call #1 (0.5 XLM /api/v1/market-signal)
+[PASS] Paid x402 API Call #2 (0.8 XLM /api/v1/alpha-feed)
+[PASS] Per-Tx Limit Enforcement (5.0 XLM rejected)
+[PASS] Merchant Allowlist Enforcement (untrusted payee rejected)
+[PASS] Replay Attack Blocked (HTTP 409 Conflict)
+[PASS] Emergency Pause + Owner Sweep (remaining XLM returned)
+====================================================================
 ```
 
-What `./demo.sh` executes live on **Stellar Testnet**:
-
-1. Generates and Friendbot-funds 4 ephemeral Testnet accounts (owner, agent, approved merchant, untrusted merchant).
-2. Owner calls `create_policy` on the deployed OrbitGuard contract with a **3.0 XLM** vault, **1.0 XLM** per-tx cap, **1.2 XLM** daily cap, and 1 allowlisted merchant.
-3. Starts the local x402 HTTP API server.
-4. **Allowed payment:** Agent calls `/api/v1/market-signal` (0.5 XLM) -> receives `402` -> executes `pay_x402` on Testnet -> API verifies the on-chain `PaymentReceipt` via Soroban RPC -> returns `200 OK`.
-5. **Replay blocked:** Re-sending the same `X-PAYMENT` header returns `409 Conflict` (and on-chain reuse fails with `NonceAlreadyUsed`).
-6. **Guardrails enforced on-chain:**
-   - `/api/v1/premium-report` (5.0 XLM > 1.0 XLM cap) -> rejected on-chain with `ExceedsPerTxLimit (#7)`.
-   - `/api/v1/untrusted-feed` (non-allowlisted merchant) -> rejected on-chain with `MerchantNotAllowed (#6)`.
-   - `/api/v1/alpha-feed` (0.5 + 0.8 = 1.3 XLM > 1.2 XLM daily cap) -> rejected on-chain with `ExceedsDailyLimit (#8)`.
-7. **Kill-switch & sweep:** Owner calls `set_paused(true)` -> agent call rejected with `PolicyPaused (#4)` -> owner calls `withdraw` to recover the remaining 2.5 XLM.
-
-### CLI Commands
+Docker alternative (Linux hosts with host networking):
 
 ```bash
+docker build -t orbitguard-stellar .
+docker run --rm --network host orbitguard-stellar
+```
+
+---
+
+## Live Dashboard & Showcase Policy #1
+
+Open the live dashboard at **https://orbitguard-stellar-dashboard.danielbinder92677.workers.dev/** (no wallet required; Read-Only Demo Mode loads Policy #1 live from Stellar Testnet RPC):
+
+- **Policy #1 (Active Showcase):** Funded with `4.70 XLM` remaining, `2.00 XLM` per-tx cap, `3.00 XLM` daily cap (resets at UTC midnight), `43%` daily budget used, `2` settled x402 payments.
+- **Try the Receipt Verifier immediately:** Click **Use sample receipt** in the dashboard, or verify Policy `#1` with sample nonce:
+  ```
+  1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9
+  ```
+- **Owner Vault Studio (Freighter or CLI):** Connect a Freighter wallet to create new vaults, deposit XLM, update caps, allowlist/revoke merchants, or trigger the emergency pause directly from the browser.
+
+![OrbitGuard Desktop Dashboard](docs/screenshots/desktop-1440.png)
+
+<details>
+<summary>Tablet (768px) and Mobile (390px) responsive views</summary>
+
+![OrbitGuard Tablet Dashboard](docs/screenshots/tablet-768.png)
+![OrbitGuard Mobile Dashboard](docs/screenshots/mobile-390.png)
+
+</details>
+
+---
+
+## Architecture & Standard x402 v2 Compatibility
+
+1. **HTTP 402 Challenge (`PAYMENT-REQUIRED`):** Paid endpoints respond `402 Payment Required` with a base64-encoded canonical **x402 v2** `PaymentRequired` envelope (`x402Version: 2`, `resource`, and `accepts: [soroban-policy-vault, exact]`).
+2. **On-Chain Policy Settlement (`pay_x402`):** The agent validates network, asset, vault contract, expiry, and its own local max-amount ceiling before calling `pay_x402(policy_id, merchant, amount, nonce)` on Soroban. The contract atomically enforces auth, pause state, expiry, per-policy nonce uniqueness, merchant allowlist, per-tx cap, UTC daily cap, and balance, then transfers SEP-41 tokens and stores `PaymentReceipt` keyed by `(policy_id, nonce)`.
+3. **Verification & Delivery (`PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE`):** The server reserves the nonce synchronously before any `await` (eliminating parallel TOCTOU replay races), verifies both the on-chain `PaymentReceipt` and the 64-hex `txHash` via Stellar RPC, and returns `200 OK` with a canonical `PAYMENT-RESPONSE` settlement header.
+4. **Standard x402 `exact` Scheme Adapter:** `src/x402/standardAdapter.ts` also exposes a pluggable `ExactFacilitator` interface (`verify` + `settle`) so existing x402 Stellar clients and facilitators using the `exact` scheme can plug directly into the same server. Legacy `X-PAYMENT` headers remain supported for backward compatibility.
+
+---
+
+## Verified Stellar Testnet Artifacts (Contract v2)
+
+| Artifact | Value / Explorer Link |
+| --- | --- |
+| **Contract ID (v2)** | [`CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK`](https://stellar.expert/explorer/testnet/contract/CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK) |
+| **Upload WASM Tx** | [`e69609e1...2bd47c`](https://stellar.expert/explorer/testnet/tx/e69609e1a4c95336b78c88820803c5e0e580e95df09e694849c0fa35af2bd47c) |
+| **Deploy Contract Tx** | [`c425bbe7...527885`](https://stellar.expert/explorer/testnet/tx/c425bbe740407c9592f0a364e2214fe649550fea12f0a2d409f0991488527885) |
+| **Init Token Allowlist Tx** | [`ca1022b6...667b6f`](https://stellar.expert/explorer/testnet/tx/ca1022b69066458b895b4a55946713741da2acbcee9c7e54af6fa36dfb667b6f) |
+| **Showcase Policy #1 Create Tx** | [`97fa01ff...6b0fd04`](https://stellar.expert/explorer/testnet/tx/97fa01ffaf61003b86be1debf1a7c80a7b87c098628fe66e8fa3f05526b0fd04) |
+| **Showcase Settlement #1 (0.50 XLM)** | [`132e6751...3cf0be`](https://stellar.expert/explorer/testnet/tx/132e675183d72916b9efa12b8a00f118cd2f50d481fded41564a1f89d03cf0be) · Nonce `1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9` |
+| **Showcase Settlement #2 (0.80 XLM)** | [`8f0ecc32...e14fd1`](https://stellar.expert/explorer/testnet/tx/8f0ecc3201f70f98e181cfe85d62c862d0000572d50d2a1c87bef87276e14fd1) · Nonce `10d85c3076208f4c0ce501a9dd0b12a574f2b6fbedc1282522be65b4399752cb` |
+| **Allowlisted Assets** | Native XLM SAC (`CDLZ...CYSC`), Testnet USDC SAC (`CBIEL...DAMA`) |
+
+---
+
+## CLI Commands
+
+```bash
+# Run end-to-end live Stellar Testnet demo
+npm run cli -- demo
+
+# Inspect live policy state and remaining UTC daily budget
 npm run cli -- status --policy 1
-npm run cli -- receipt --nonce <64-char-hex>
+
+# Verify an on-chain x402 PaymentReceipt by (policy_id, nonce)
+npm run cli -- receipt --policy 1 --nonce 1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9
+
+# Owner management commands (reads OWNER_SECRET_KEY env or --owner-secret)
+npm run cli -- create-policy --agent <G...> --per-tx 2 --daily 5 --deposit 10 --merchant <G...>
+npm run cli -- deposit --policy 1 --amount 5
+npm run cli -- allow-merchant --policy 1 --merchant <G...> [--revoke]
+
+# Start standalone x402 paid API server
 npm run cli -- serve --port 4020
 ```
 
-### Environment Variables (Optional)
-
-All defaults point to the live Stellar Testnet deployment (see `.env.example`). No secrets are required to run the demo:
-
-- `STELLAR_RPC_URL` (default: `https://soroban-testnet.stellar.org`)
-- `ORBITGUARD_CONTRACT_ID` (default: `CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA`)
-- `STELLAR_TOKEN_CONTRACT_ID` (default: `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, Native XLM SAC; also supports Testnet USDC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`)
-
 ---
 
-## Verified Stellar Testnet Deployment
+## Building, Testing & Security Notes
 
-| Artifact | ID / Hash | Explorer |
-| --- | --- | --- |
-| **OrbitGuardPolicyVault Contract** | `CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA` | [stellar.expert](https://stellar.expert/explorer/testnet/contract/CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA) · [Stellar Lab](https://lab.stellar.org/r/testnet/contract/CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA) |
-| **WASM Hash** | `60fcd3bed3f5dbcb2f1950026fca2db4d9445045a771bc59c2cf2b651ff19f42` | 13,925 bytes optimized (`stellar-cli 30.0.1`) |
-| **WASM Upload Tx** | `8229dab76076b2a9deae3d858f9f85357e3929680c52f001ba6836ab39eddb16` | [View tx](https://stellar.expert/explorer/testnet/tx/8229dab76076b2a9deae3d858f9f85357e3929680c52f001ba6836ab39eddb16) |
-| **Contract Deploy Tx** | `ef0ef4efa22c6fde400732ee95b85ca1fc78e910902d228e800e5d809ae36c1a` | [View tx](https://stellar.expert/explorer/testnet/tx/ef0ef4efa22c6fde400732ee95b85ca1fc78e910902d228e800e5d809ae36c1a) |
-| **Sample `create_policy` Tx (Policy #1)** | `05fe68501266d3f1f5507e8bc851bcf15eabde95962eff428357628109bf1e05` | [View tx](https://stellar.expert/explorer/testnet/tx/05fe68501266d3f1f5507e8bc851bcf15eabde95962eff428357628109bf1e05) |
-| **Sample `pay_x402` Settlement Tx (0.5 XLM)** | `6b5d7de5c183b377a442e9726ca87349bd564e7ccab08310d97ed477f67c113c` | [View tx](https://stellar.expert/explorer/testnet/tx/6b5d7de5c183b377a442e9726ca87349bd564e7ccab08310d97ed477f67c113c) |
-| **Sample Emergency `set_paused` Tx** | `894b456ba597f4d7112358acacf07462a130d222d3dffbd6fa7f05dc02ee7404` | [View tx](https://stellar.expert/explorer/testnet/tx/894b456ba597f4d7112358acacf07462a130d222d3dffbd6fa7f05dc02ee7404) |
-| **Sample Owner `withdraw` Tx (2.5 XLM)** | `a6530358fcdb1df0ed5c76a375d97ed9f2d3fbfaada23b97c29b053ba6d78a8b` | [View tx](https://stellar.expert/explorer/testnet/tx/a6530358fcdb1df0ed5c76a375d97ed9f2d3fbfaada23b97c29b053ba6d78a8b) |
-
----
-
-## Tests
-
-Run all Rust Soroban tests and TypeScript x402 protocol tests:
-
-```bash
-cargo test -- --nocapture
-cargo clippy --all-targets -- -D warnings
-npm run typecheck
-npm test
-```
-
-- **Soroban contract unit tests (22/22 passing):** happy-path policy creation & x402 payment, zero/negative amount rejection, exact per-tx & daily cap boundaries, exact UTC day rollover boundary, exact expiry timestamp boundary, nonce replay protection, merchant allowlist revocation & mid-day re-approval, idempotent double pause/unpause, over-balance withdrawal rejection, `i128::MAX` overflow guards, multi-policy isolation (including shared agent), and strict unauthorized-caller rejection for every owner/agent method without mocked auth.
-- **TypeScript x402 tests (10/10 passing):** Soroban error-code mapping, 32-byte hex nonce validation, malformed base64/JSON rejection (`400`), wrong network/scheme/version/nonce rejection (`400`), policy mismatch/merchant mismatch/asset mismatch/underpayment rejection (`402`), valid receipt verification (`200`), in-memory replay (`409`), replay across server restart (`402`), and unreachable RPC handling (`502`).
-
----
-
-## Limitations & Honest Scope
-
-- **Testnet only & unaudited:** This contract was built for Stellar Hacks: Full Orbit and has not undergone a third-party security audit. Do not deposit real mainnet funds without an audit.
-- **Direct Soroban settlement vs. sponsored facilitator:** The demo settles `pay_x402` directly on Stellar Testnet with the agent paying its own minimal gas XLM rather than routing through a fee-sponsored OpenZeppelin Channels / Coinbase facilitator. Adding a gasless facilitator relay is a straightforward next step.
-- **In-memory API challenge store:** `OrbitGuardX402Server` stores issued challenge nonces in memory for single-process simplicity; production APIs should back this with Redis or Postgres (note that on-chain `PaymentReceipt` replay protection in the Soroban contract is already persistent across restarts).
-- **Fixed UTC day window:** Daily budgets reset at `ledger.timestamp() / 86_400` (UTC midnight) rather than a sliding 24-hour ring buffer.
-
-## License
-
-MIT — see [LICENSE](./LICENSE).
+- **Minimum Rust Version:** `rustc >= 1.91` (required by `soroban-sdk 30.x` dependencies; enforced via `rust-version = "1.91"` in `contracts/policy-vault/Cargo.toml`, `rust-toolchain.toml`, and committed `Cargo.lock`).
+- **Run full local CI:** `./scripts/ci.sh` (Rust `fmt`, `clippy -D warnings`, 27 Soroban unit tests, TypeScript `tsc --noEmit`, 9 x402 protocol & concurrency tests, and Vite production build).
+- **Security & Mainnet Considerations:**
+  - **Per-policy receipts:** Receipts are keyed by `(policy_id, nonce)`, preventing cross-policy nonce griefing.
+  - **TTL lifecycle:** Instance, policy, merchant, and receipt TTLs are extended on `pay_x402` and owner writes, plus permissionless `extend_receipt_ttl`.
+  - **Self-address protection:** The contract rejects its own contract address as token, merchant, or withdraw destination so funds cannot be stranded.
+  - **Token allowlist & issuer-freeze risk:** Regulated Stellar SEP-41 assets (such as USDC) carry `AUTH_REVOCABLE` / clawback flags that allow an issuer to freeze an account or contract trustline. OrbitGuard mitigates arbitrary/malicious token risk via an admin-controlled token allowlist (`init`, `set_allowed_token`), and operators should document issuer-freeze exposure before deploying large balances on Mainnet.
+  - **Server hardening:** Atomic synchronous nonce reservation eliminates parallel TOCTOU replay races; `txHash` is validated as 64-char hex and confirmed via Stellar RPC; nonce maps are swept and capped; HTTP methods are restricted to `GET` (and `HEAD` on `/health`); per-IP rate limiting and generic `502` error bodies are enforced.

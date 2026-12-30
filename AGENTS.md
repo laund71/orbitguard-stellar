@@ -4,7 +4,7 @@ Quick reference for AI coding agents and automated verifiers cloning this reposi
 
 ## Project Summary
 
-OrbitGuard is a Soroban smart-contract spending-policy vault (`contracts/policy-vault`) paired with an HTTP `402 Payment Required` (x402) server, autonomous agent client, and CLI (`src/`) on **Stellar Testnet (Protocol 30 "Bell")**.
+OrbitGuard is a Soroban smart-contract spending-policy vault (`contracts/policy-vault`) paired with a standard x402 v2 HTTP `402 Payment Required` server, autonomous agent client, CLI (`src/`), and live Vite dashboard (`web/`) on **Stellar Testnet (Protocol 30 "Bell")**.
 
 ## How to Run (One Command)
 
@@ -17,19 +17,20 @@ Requirements: Node.js `>= 22.12` with internet access to Stellar Testnet RPC (`h
 If only Docker is available:
 
 ```bash
-docker compose up --build --abort-on-container-exit
+docker build -t orbitguard-stellar .
+docker run --rm --network host orbitguard-stellar
 ```
 
 ## Live Web Dashboard
 
-- Hosted on GitHub Pages: https://laund71.github.io/orbitguard-stellar/
+- Live URL: https://orbitguard-stellar-dashboard.danielbinder92677.workers.dev/
 - Local dev server: `make ui`
-- Production build check: `make ui-build`
+- Production build check: `npm run ui:build`
 
 ## Verification Commands
 
 ```bash
-# Rust Soroban contract tests and lint
+# Rust Soroban contract tests and lint (requires rustc >= 1.91 and wasm32v1-none)
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test -- --nocapture
@@ -37,17 +38,22 @@ cargo test -- --nocapture
 # Build optimized WASM (requires stellar-cli 30.0.1 and wasm32v1-none target)
 stellar contract build
 
-# TypeScript checks and unit tests
+# TypeScript checks, unit tests, and web build
 npm ci
 npm run typecheck
 npm test
+npm run ui:build
+
+# Or run everything in one command:
+./scripts/ci.sh
 ```
 
-## Live Testnet Contract
+## Live Testnet Contract (v2)
 
-- **Contract ID:** `CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA`
+- **Contract ID:** `CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK`
 - **Network:** Stellar Testnet (`Test SDF Network ; September 2015`)
-- **Default SEP-41 Asset:** `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` (Native XLM SAC)
+- **Allowlisted SEP-41 Assets:** Native XLM SAC (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) and Testnet USDC SAC (`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`)
+- **Showcase Policy #1 Sample Receipt Nonce:** `1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9`
 
 ## Security Conventions
 

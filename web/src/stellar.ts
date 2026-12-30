@@ -10,15 +10,17 @@ import {
 } from "@stellar/stellar-sdk";
 
 export const CONTRACT_ID =
-  "CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA";
+  "CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 // Public funded Testnet account used ONLY as read-only simulation source (never signs or submits)
-export const READ_ONLY_SOURCE =
+const READ_ONLY_SOURCE =
   "GDG2ROBISBAVT7RFRY7PKGMI3IAUGPKGRJ4P7KY5PXABUQVBUROEBLEG";
 export const TESTNET_XLM_SAC =
   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 export const TESTNET_USDC_SAC =
   "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+const RPC_TIMEOUT_MS = 12_000;
 
 export interface PolicyView {
   id: bigint;
@@ -53,25 +55,33 @@ export interface SettlementRecord {
   merchant: string;
   txHash: string;
   timestamp: string;
+  nonce?: string;
   source: "live-event" | "verified-testnet";
 }
 
-// Verified live Testnet transactions from OrbitGuard deployments & clean-clone runs
+export const SAMPLE_RECEIPT = {
+  policyId: 1,
+  nonce: "1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9",
+  label: "Policy #1 · 0.50 XLM Market Signal",
+};
+
 export const VERIFIED_SETTLEMENTS: SettlementRecord[] = [
   {
-    policyId: "2",
-    amountXlm: "0.50 XLM",
-    merchant: "GA4R6RZLS2SLVDUMZMA65YPQQJIYLVYVHFUHB6IVQRGXSAA2LG6PRCEE",
-    txHash: "f418fc0abafd84f6620632274694fdb419147e1a7fb906e2bb5986d528151817",
-    timestamp: "2026-12-30T17:48:24Z",
+    policyId: "1",
+    amountXlm: "0.80 XLM",
+    merchant: "GBOX4VLER2VRPXL34NBDKM4WMLPB7LMBZ2CXKW7X433QHCAVCC5AW2LX",
+    txHash: "8f0ecc3201f70f98e181cfe85d62c862d0000572d50d2a1c87bef87276e14fd1",
+    nonce: "10d85c3076208f4c0ce501a9dd0b12a574f2b6fbedc1282522be65b4399752cb",
+    timestamp: "2026-12-30T18:27:00Z",
     source: "verified-testnet",
   },
   {
     policyId: "1",
     amountXlm: "0.50 XLM",
-    merchant: "GDGKMWUS4U3X3SDH4AVB6NDK6NECMXVL44JUKEYR4VLCU4EHUBV2RWQZ",
-    txHash: "6b5d7de5c183b377a442e9726ca87349bd564e7ccab08310d97ed477f67c113c",
-    timestamp: "2026-12-30T17:44:52Z",
+    merchant: "GBOX4VLER2VRPXL34NBDKM4WMLPB7LMBZ2CXKW7X433QHCAVCC5AW2LX",
+    txHash: "132e675183d72916b9efa12b8a00f118cd2f50d481fded41564a1f89d03cf0be",
+    nonce: "1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9",
+    timestamp: "2026-12-30T18:26:45Z",
     source: "verified-testnet",
   },
 ];
@@ -80,22 +90,60 @@ export const SAMPLE_MERCHANTS = [
   {
     label: "Policy #1 Approved Merchant",
     policyId: 1,
-    address: "GDGKMWUS4U3X3SDH4AVB6NDK6NECMXVL44JUKEYR4VLCU4EHUBV2RWQZ",
+    address: "GBOX4VLER2VRPXL34NBDKM4WMLPB7LMBZ2CXKW7X433QHCAVCC5AW2LX",
   },
   {
-    label: "Policy #1 Untrusted Payee",
+    label: "Unapproved Payee (Blocked)",
     policyId: 1,
     address: "GBXZ7XSCW7DTNSAEPALPFTIBRB6QO6ZVOTFGVIMZVIR33FMAOU6FOXI3",
-  },
-  {
-    label: "Policy #2 Approved Merchant",
-    policyId: 2,
-    address: "GA4R6RZLS2SLVDUMZMA65YPQQJIYLVYVHFUHB6IVQRGXSAA2LG6PRCEE",
   },
 ];
 
 const server = new rpc.Server(RPC_URL);
 const contract = new Contract(CONTRACT_ID);
+
+function withTimeout<T>(promise: Promise<T>, ms = RPC_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("RPC_TIMEOUT")),
+      ms
+    );
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+export function friendlyRpcError(err: unknown, context: string): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("RPC_TIMEOUT") || raw.toLowerCase().includes("abort")) {
+    return `${context} timed out after ${RPC_TIMEOUT_MS / 1000}s while contacting Stellar Testnet RPC. Please retry.`;
+  }
+  if (raw.includes("Error(Contract, #1)") || raw.includes("#1")) {
+    return `${context}: policy not found on Stellar Testnet.`;
+  }
+  if (raw.includes("Error(Contract, #11)")) {
+    return `${context}: vault's own contract address cannot be used as a merchant or destination.`;
+  }
+  if (raw.includes("Error(Contract, #12)")) {
+    return `${context}: token is not on the vault's configured asset allowlist.`;
+  }
+  if (raw.includes("Failed to fetch") || raw.includes("NetworkError")) {
+    return `${context}: unable to reach Stellar Testnet RPC. Check your network and retry.`;
+  }
+  // Never expose internal simulation source accounts or raw XDR dumps
+  if (raw.includes(READ_ONLY_SOURCE) || raw.length > 180) {
+    return `${context}: Stellar Testnet RPC returned an error. Please retry.`;
+  }
+  return `${context}: ${raw}`;
+}
 
 export function stroopsToXlm(stroops: bigint): string {
   const neg = stroops < 0n ? "-" : "";
@@ -103,6 +151,14 @@ export function stroopsToXlm(stroops: bigint): string {
   const whole = abs / 10_000_000n;
   const frac = (abs % 10_000_000n).toString().padStart(7, "0").slice(0, 2);
   return `${neg}${whole}.${frac} XLM`;
+}
+
+export function xlmToStroops(val: string): bigint {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error("Enter a valid non-negative XLM amount.");
+  }
+  return BigInt(Math.round(num * 10_000_000));
 }
 
 export function shortAddr(addr: string): string {
@@ -144,7 +200,7 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 async function simulateRead<T>(operation: xdr.Operation): Promise<T> {
-  const account = await server.getAccount(READ_ONLY_SOURCE);
+  const account = await withTimeout(server.getAccount(READ_ONLY_SOURCE));
   const tx = new TransactionBuilder(account, {
     fee: "100000",
     networkPassphrase: Networks.TESTNET,
@@ -153,7 +209,7 @@ async function simulateRead<T>(operation: xdr.Operation): Promise<T> {
     .setTimeout(30)
     .build();
 
-  const sim = await server.simulateTransaction(tx);
+  const sim = await withTimeout(server.simulateTransaction(tx));
   if (rpc.Api.isSimulationError(sim)) {
     throw new Error(sim.error);
   }
@@ -194,11 +250,13 @@ export async function checkMerchantAllowed(
 }
 
 export async function fetchReceiptByNonce(
+  policyId: bigint,
   nonceHex: string
 ): Promise<ReceiptView | null> {
   const bytes = hexToUint8Array(nonceHex.trim());
   const op = contract.call(
     "get_receipt",
+    nativeToScVal(policyId, { type: "u64" }),
     nativeToScVal(bytes, { type: "bytes" })
   );
   const raw = await simulateRead<{
@@ -219,13 +277,15 @@ export async function fetchReceiptByNonce(
 
 export async function fetchRecentSettlements(): Promise<SettlementRecord[]> {
   try {
-    const latest = await server.getLatestLedger();
+    const latest = await withTimeout(server.getLatestLedger());
     const startLedger = Math.max(1, latest.sequence - 10_000);
-    const ev = await server.getEvents({
-      startLedger,
-      filters: [{ type: "contract", contractIds: [CONTRACT_ID] }],
-      limit: 25,
-    });
+    const ev = await withTimeout(
+      server.getEvents({
+        startLedger,
+        filters: [{ type: "contract", contractIds: [CONTRACT_ID] }],
+        limit: 25,
+      })
+    );
     const liveRecords: SettlementRecord[] = [];
     for (const item of ev.events) {
       const topics = item.topic.map((t) => {
@@ -235,14 +295,16 @@ export async function fetchRecentSettlements(): Promise<SettlementRecord[]> {
           return null;
         }
       });
-      if (topics[0] === "x402_payment_event" || topics.length >= 3) {
+      if (topics[0] === "x402_payment_event") {
         const val = scValToNative(item.value) as Record<string, unknown> | null;
         if (val && typeof val === "object" && "amount" in val) {
+          const nonceBytes = val.nonce instanceof Uint8Array ? bytesToHex(val.nonce) : undefined;
           liveRecords.push({
             policyId: String(topics[1] ?? "?"),
             merchant: String(topics[2] ?? ""),
             amountXlm: stroopsToXlm(BigInt(val.amount as bigint | number | string)),
             txHash: item.txHash,
+            nonce: nonceBytes,
             timestamp: item.ledgerClosedAt,
             source: "live-event",
           });
@@ -260,7 +322,7 @@ export async function fetchRecentSettlements(): Promise<SettlementRecord[]> {
   }
 }
 
-// Optional Freighter / Varial browser wallet integration for Owner Actions
+// Freighter / Varial browser wallet integration for Owner Actions
 interface FreighterApi {
   isConnected?: () => Promise<boolean | { isConnected: boolean }>;
   requestAccess?: () => Promise<string | { address: string; error?: string }>;
@@ -288,21 +350,15 @@ export async function connectFreighterWallet(): Promise<string> {
   return res.address;
 }
 
-export async function submitOwnerPauseToggle(
+async function submitFreighterOp(
   ownerAddress: string,
-  policyId: bigint,
-  paused: boolean
+  op: xdr.Operation
 ): Promise<string> {
   const api = detectFreighter();
   if (!api || !api.signTransaction) {
-    throw new Error("Freighter wallet is required to sign owner actions.");
+    throw new Error("Connect a Freighter wallet first to sign owner transactions.");
   }
-  const account = await server.getAccount(ownerAddress);
-  const op = contract.call(
-    "set_paused",
-    nativeToScVal(policyId, { type: "u64" }),
-    nativeToScVal(paused, { type: "bool" })
-  );
+  const account = await withTimeout(server.getAccount(ownerAddress));
   const tx = new TransactionBuilder(account, {
     fee: "1000000",
     networkPassphrase: Networks.TESTNET,
@@ -311,7 +367,7 @@ export async function submitOwnerPauseToggle(
     .setTimeout(60)
     .build();
 
-  const sim = await server.simulateTransaction(tx);
+  const sim = await withTimeout(server.simulateTransaction(tx));
   if (rpc.Api.isSimulationError(sim)) {
     throw new Error(sim.error);
   }
@@ -330,9 +386,101 @@ export async function submitOwnerPauseToggle(
         : signed.signedTxXdr;
 
   const parsed = TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET);
-  const sent = await server.sendTransaction(parsed);
+  const sent = await withTimeout(server.sendTransaction(parsed));
   if (sent.status === "ERROR") {
     throw new Error("Transaction rejected by Stellar Testnet RPC.");
   }
   return sent.hash;
+}
+
+export async function submitOwnerPauseToggle(
+  ownerAddress: string,
+  policyId: bigint,
+  paused: boolean
+): Promise<string> {
+  return submitFreighterOp(
+    ownerAddress,
+    contract.call(
+      "set_paused",
+      nativeToScVal(policyId, { type: "u64" }),
+      nativeToScVal(paused, { type: "bool" })
+    )
+  );
+}
+
+export async function submitOwnerCreatePolicy(params: {
+  ownerAddress: string;
+  agentAddress: string;
+  perTxStroops: bigint;
+  dailyStroops: bigint;
+  depositStroops: bigint;
+  merchantAddress?: string;
+}): Promise<string> {
+  const merchants = params.merchantAddress?.trim()
+    ? [new Address(params.merchantAddress.trim()).toScVal()]
+    : [];
+  return submitFreighterOp(
+    params.ownerAddress,
+    contract.call(
+      "create_policy",
+      new Address(params.ownerAddress).toScVal(),
+      new Address(params.agentAddress.trim()).toScVal(),
+      new Address(TESTNET_XLM_SAC).toScVal(),
+      nativeToScVal(params.perTxStroops, { type: "i128" }),
+      nativeToScVal(params.dailyStroops, { type: "i128" }),
+      nativeToScVal(params.depositStroops, { type: "i128" }),
+      nativeToScVal(0n, { type: "u64" }),
+      xdr.ScVal.scvVec(merchants)
+    )
+  );
+}
+
+export async function submitOwnerDeposit(
+  ownerAddress: string,
+  policyId: bigint,
+  amountStroops: bigint
+): Promise<string> {
+  return submitFreighterOp(
+    ownerAddress,
+    contract.call(
+      "deposit",
+      nativeToScVal(policyId, { type: "u64" }),
+      nativeToScVal(amountStroops, { type: "i128" })
+    )
+  );
+}
+
+export async function submitOwnerUpdateLimits(
+  ownerAddress: string,
+  policyId: bigint,
+  perTxStroops: bigint,
+  dailyStroops: bigint
+): Promise<string> {
+  return submitFreighterOp(
+    ownerAddress,
+    contract.call(
+      "update_limits",
+      nativeToScVal(policyId, { type: "u64" }),
+      nativeToScVal(perTxStroops, { type: "i128" }),
+      nativeToScVal(dailyStroops, { type: "i128" }),
+      nativeToScVal(0n, { type: "u64" })
+    )
+  );
+}
+
+export async function submitOwnerSetMerchant(
+  ownerAddress: string,
+  policyId: bigint,
+  merchantAddress: string,
+  allowed: boolean
+): Promise<string> {
+  return submitFreighterOp(
+    ownerAddress,
+    contract.call(
+      "set_merchant",
+      nativeToScVal(policyId, { type: "u64" }),
+      new Address(merchantAddress.trim()).toScVal(),
+      nativeToScVal(allowed, { type: "bool" })
+    )
+  );
 }
