@@ -19,13 +19,14 @@ import {
   submitOwnerCreatePolicy,
   submitOwnerDeposit,
   submitOwnerPauseToggle,
+  submitOwnerRotateAgent,
   submitOwnerSetMerchant,
   submitOwnerUpdateLimits,
   tokenLabel,
   xlmToStroops,
 } from "./stellar";
 
-type StudioTab = "create" | "deposit" | "limits" | "merchant";
+type StudioTab = "create" | "deposit" | "limits" | "merchant" | "rotate";
 
 interface AppState {
   policyId: number;
@@ -58,6 +59,7 @@ interface AppState {
   updatePerTx: string;
   updateDaily: string;
   ownerMerchantAddr: string;
+  rotateAgentAddr: string;
 }
 
 const state: AppState = {
@@ -91,6 +93,7 @@ const state: AppState = {
   updatePerTx: "2.0",
   updateDaily: "5.0",
   ownerMerchantAddr: "",
+  rotateAgentAddr: "",
 };
 
 function escapeHtml(s: string): string {
@@ -158,6 +161,17 @@ async function loadPolicy(id: number): Promise<void> {
     state.remainingDaily = remainingDaily;
     state.updatePerTx = (Number(policy.per_tx_limit) / 10_000_000).toFixed(2);
     state.updateDaily = (Number(policy.daily_limit) / 10_000_000).toFixed(2);
+    const autoMerchant = state.merchantInput.trim();
+    if (autoMerchant) {
+      checkMerchantAllowed(BigInt(id), autoMerchant)
+        .then((allowed) => {
+          if (state.policyId === id && state.merchantInput.trim() === autoMerchant) {
+            state.merchantResult = { address: autoMerchant, allowed };
+            render();
+          }
+        })
+        .catch(() => {});
+    }
   } catch (err) {
     state.policy = null;
     state.policyError = friendlyRpcError(err, `Policy #${id}`);
@@ -249,7 +263,7 @@ function render(): void {
           ${
             state.walletAddress
               ? `<span class="chip chip-green mono">Wallet: ${shortAddr(state.walletAddress)}</span>`
-              : `<button type="button" class="btn btn-secondary" id="connect-wallet-btn">Connect Freighter</button>`
+              : `<button type="button" class="btn btn-secondary" id="connect-wallet-btn">Connect Freighter / Varial</button>`
           }
         </div>
       </header>
@@ -280,13 +294,23 @@ function render(): void {
           state.walletNotice
             ? `<div class="alert alert-${state.walletNotice.kind}" role="status">${escapeHtml(state.walletNotice.text)}</div>`
             : `<div class="alert alert-info" role="status">
-                <strong>Read-Only Demo Mode active.</strong> Policy #1 is a live, funded showcase vault on Stellar Testnet. Connect Freighter optionally to create, fund, configure, or pause vaults.
+                <strong>Read-Only Demo Mode active.</strong> Policy #1 is a live, funded showcase vault on Stellar Testnet. Connect Freighter / Varial optionally to create, fund, configure, rotate agents, or pause vaults.
               </div>`
         }
 
         <section class="policy-bar" aria-label="Policy selector">
           <div class="policy-tabs" role="group" aria-label="Quick select Testnet policies">
-            ${[1, 2, 3, 4]
+            ${Array.from(
+              new Set([
+                1,
+                state.policyId,
+                ...state.settlements
+                  .map((s) => Number(s.policyId))
+                  .filter((n) => Number.isInteger(n) && n >= 1),
+              ])
+            )
+              .sort((a, b) => a - b)
+              .slice(0, 6)
               .map(
                 (id) => `
               <button
@@ -355,11 +379,8 @@ function render(): void {
                    <div class="progress-track" role="progressbar" aria-label="Daily budget usage" aria-valuenow="${dailyPct}" aria-valuemin="0" aria-valuemax="100">
                      <div class="progress-fill" style="width: ${dailyPct}%"></div>
                    </div>
-                   <div class="progress-meta">
-                     <span>${p ? `${dailyPct}% of daily budget used` : "—"}</span>
-                     <span class="mono">${p ? `Cap: ${stroopsToXlm(p.daily_limit)}` : ""}</span>
-                   </div>
-                   <p class="kpi-sub">${p ? formatUtcReset() : "—"}</p>`
+                   <p class="progress-pct">${p ? `${dailyPct}% of daily budget used` : "—"}</p>
+                   <p class="kpi-sub">${p ? `of ${stroopsToXlm(p.daily_limit)} · ${formatUtcReset()}` : "—"}</p>`
             }
           </article>
 
@@ -462,18 +483,10 @@ function render(): void {
               <button type="submit" class="btn btn-primary" id="merchant-check-btn" ${state.checkingMerchant ? "disabled" : ""}>
                 ${state.checkingMerchant ? "Checking..." : "Check"}
               </button>
+              <button type="button" class="btn btn-secondary" id="copy-merchant-btn" ${!state.merchantInput.trim() ? "disabled" : ""}>
+                ${state.copiedKey === "merchant" ? "Copied" : "Copy"}
+              </button>
             </form>
-
-            ${
-              state.merchantInput.trim().length > 14
-                ? `<div class="addr-preview">
-                    <span class="mono" title="${escapeHtml(state.merchantInput.trim())}">${shortAddr(state.merchantInput.trim())}</span>
-                    <button type="button" class="btn btn-secondary btn-xs" id="copy-merchant-btn">
-                      ${state.copiedKey === "merchant" ? "Copied" : "Copy address"}
-                    </button>
-                  </div>`
-                : ""
-            }
 
             <div class="sample-pills">
               ${SAMPLE_MERCHANTS.map(
@@ -516,6 +529,7 @@ function render(): void {
                 ["deposit", "Fund Vault"],
                 ["limits", "Configure Caps"],
                 ["merchant", "Allowlist Merchant"],
+                ["rotate", "Rotate Agent"],
               ] as Array<[StudioTab, string]>
             )
               .map(
@@ -616,7 +630,7 @@ function render(): void {
                       .map(
                         (s) => `
                       <tr>
-                        <td class="mono">#${escapeHtml(s.policyId)}</td>
+                        <td class="mono"><button type="button" class="policy-link-btn" data-jump-policy="${escapeHtml(s.policyId)}">#${escapeHtml(s.policyId)}</button></td>
                         <td class="mono">${escapeHtml(s.amountXlm)}</td>
                         <td class="mono">
                           <a href="${explorerAccountUrl(s.merchant)}" target="_blank" rel="noreferrer">${shortAddr(s.merchant)} ↗</a>
@@ -638,7 +652,7 @@ function render(): void {
                     (s) => `
                   <article class="settlement-card">
                     <div class="settlement-card-top">
-                      <span class="chip chip-blue mono">Policy #${escapeHtml(s.policyId)}</span>
+                      <button type="button" class="policy-link-btn mono" data-jump-policy="${escapeHtml(s.policyId)}">Policy #${escapeHtml(s.policyId)}</button>
                       <strong class="mono">${escapeHtml(s.amountXlm)}</strong>
                     </div>
                     <div class="settlement-card-row">
@@ -710,7 +724,7 @@ function renderStudioBody(canCreate: boolean, canManageCurrent: boolean): string
           <button type="submit" class="btn btn-primary" id="studio-create-submit" ${!canCreate ? "disabled" : ""}>Create &amp; Fund Policy</button>
           ${!state.walletAddress ? '<span class="disabled-reason">Connect Freighter wallet to sign &amp; submit, or use CLI below</span>' : ""}
         </div>
-        <pre class="cli-hint mono">npm run cli -- create-policy --agent &lt;AGENT_G...&gt; --per-tx ${escapeHtml(state.createPerTx)} --daily ${escapeHtml(state.createDaily)} --deposit ${escapeHtml(state.createDeposit)} --merchant &lt;MERCHANT_G...&gt;</pre>
+        <div class="cli-box"><pre class="mono" id="studio-cli-text">npm run cli -- create-policy --agent &lt;AGENT_G...&gt; --per-tx ${escapeHtml(state.createPerTx)} --daily ${escapeHtml(state.createDaily)} --deposit ${escapeHtml(state.createDeposit)} --merchant &lt;MERCHANT_G...&gt;</pre><button type="button" class="cli-copy-btn" id="copy-studio-cli-btn">${state.copiedKey === "cli" ? "Copied" : "Copy CLI"}</button></div>
       </form>`;
   }
 
@@ -727,7 +741,7 @@ function renderStudioBody(canCreate: boolean, canManageCurrent: boolean): string
           <button type="submit" class="btn btn-primary" id="studio-deposit-submit" ${!canManageCurrent ? "disabled" : ""}>Deposit to Policy #${state.policyId}</button>
           ${!canManageCurrent ? '<span class="disabled-reason">Connect Policy #' + state.policyId + ' owner Freighter wallet to deposit</span>' : ""}
         </div>
-        <pre class="cli-hint mono">npm run cli -- deposit --policy ${state.policyId} --amount ${escapeHtml(state.depositAmount)}</pre>
+        <div class="cli-box"><pre class="mono" id="studio-cli-text">npm run cli -- deposit --policy ${state.policyId} --amount ${escapeHtml(state.depositAmount)}</pre><button type="button" class="cli-copy-btn" id="copy-studio-cli-btn">${state.copiedKey === "cli" ? "Copied" : "Copy CLI"}</button></div>
       </form>`;
   }
 
@@ -751,6 +765,23 @@ function renderStudioBody(canCreate: boolean, canManageCurrent: boolean): string
       </form>`;
   }
 
+  if (state.studioTab === "rotate") {
+    return `
+      <form id="studio-rotate-form">
+        <div class="studio-grid">
+          <div class="field-group">
+            <label for="studio-rotate-agent">New Delegated Agent Public Key (G...)</label>
+            <input id="studio-rotate-agent" class="input mono" type="text" placeholder="G..." value="${escapeHtml(state.rotateAgentAddr)}" required />
+          </div>
+        </div>
+        <div class="alert-row">
+          <button type="submit" class="btn btn-primary" id="studio-rotate-submit" ${!canManageCurrent ? "disabled" : ""}>Rotate Agent on Policy #${state.policyId}</button>
+          ${!canManageCurrent ? '<span class="disabled-reason">Connect Policy #' + state.policyId + ' owner Freighter / Varial wallet to rotate agent</span>' : ""}
+        </div>
+        <div class="cli-box"><pre class="mono" id="studio-cli-text">npm run cli -- rotate-agent --policy ${state.policyId} --new-agent &lt;NEW_AGENT_G...&gt;</pre><button type="button" class="cli-copy-btn" id="copy-studio-cli-btn">${state.copiedKey === "cli" ? "Copied" : "Copy CLI"}</button></div>
+      </form>`;
+  }
+
   return `
     <form id="studio-merchant-form">
       <div class="studio-grid">
@@ -766,7 +797,7 @@ function renderStudioBody(canCreate: boolean, canManageCurrent: boolean): string
         </div>
         ${!canManageCurrent ? '<span class="disabled-reason">Connect Policy #' + state.policyId + ' owner Freighter wallet to edit allowlist</span>' : ""}
       </div>
-      <pre class="cli-hint mono">npm run cli -- allow-merchant --policy ${state.policyId} --merchant &lt;MERCHANT_G...&gt;</pre>
+      <div class="cli-box"><pre class="mono" id="studio-cli-text">npm run cli -- allow-merchant --policy ${state.policyId} --merchant &lt;MERCHANT_G...&gt;</pre><button type="button" class="cli-copy-btn" id="copy-studio-cli-btn">${state.copiedKey === "cli" ? "Copied" : "Copy CLI"}</button></div>
     </form>`;
 }
 
@@ -1006,6 +1037,40 @@ function bindEvents(): void {
     const n = state.nonceInput.trim();
     if (!n) return;
     void runReceiptLookup(state.receiptPolicyId, n);
+  });
+
+  document.getElementById("copy-studio-cli-btn")?.addEventListener("click", () => {
+    const txt = document.getElementById("studio-cli-text")?.textContent?.trim();
+    if (txt) void copyText("cli", txt);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-jump-policy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.jumpPolicy);
+      if (Number.isInteger(id) && id >= 1) {
+        void loadPolicy(id);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    });
+  });
+
+  document.getElementById("studio-rotate-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.walletAddress || !state.policy) return;
+    state.rotateAgentAddr = (document.getElementById("studio-rotate-agent") as HTMLInputElement)?.value ?? "";
+    if (!state.rotateAgentAddr.trim()) return;
+    state.submittingOwnerAction = true;
+    render();
+    try {
+      const hash = await submitOwnerRotateAgent(state.walletAddress, state.policy.id, state.rotateAgentAddr);
+      state.walletNotice = { kind: "success", text: `Agent rotated! Tx: ${shortAddr(hash)}` };
+      setTimeout(() => void loadPolicy(state.policyId), 3500);
+    } catch (err) {
+      state.walletNotice = { kind: "error", text: friendlyRpcError(err, "Rotate agent") };
+    } finally {
+      state.submittingOwnerAction = false;
+      render();
+    }
   });
 
   document.getElementById("refresh-settlements-btn")?.addEventListener("click", () => {

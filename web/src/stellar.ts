@@ -10,7 +10,7 @@ import {
 } from "@stellar/stellar-sdk";
 
 export const CONTRACT_ID =
-  "CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK";
+  "CABZXBUBFJYE6UZYWBTBMLJRYNPGZTOHA4PBG7AOJI3IZQ5WHQEJJMTR";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 // Public funded Testnet account used ONLY as read-only simulation source (never signs or submits)
 const READ_ONLY_SOURCE =
@@ -61,7 +61,7 @@ export interface SettlementRecord {
 
 export const SAMPLE_RECEIPT = {
   policyId: 1,
-  nonce: "1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9",
+  nonce: "01b207038b05bdf0cd8622be9b4d2b0365eaa6e1569ad227c1f2b021e5d5421f",
   label: "Policy #1 · 0.50 XLM Market Signal",
 };
 
@@ -69,19 +69,19 @@ export const VERIFIED_SETTLEMENTS: SettlementRecord[] = [
   {
     policyId: "1",
     amountXlm: "0.80 XLM",
-    merchant: "GBOX4VLER2VRPXL34NBDKM4WMLPB7LMBZ2CXKW7X433QHCAVCC5AW2LX",
-    txHash: "8f0ecc3201f70f98e181cfe85d62c862d0000572d50d2a1c87bef87276e14fd1",
-    nonce: "10d85c3076208f4c0ce501a9dd0b12a574f2b6fbedc1282522be65b4399752cb",
-    timestamp: "2026-12-30T18:27:00Z",
+    merchant: "GCI6O44DXE46K2TGG4PBUMRWUQMKKKHXJXKAKSFEVAEZF4E32RSNO545",
+    txHash: "3b18d796cf459bbd633af5fb07e5bb81bc9ba0f6df1152af380260d56636f91d",
+    nonce: "585006be267dda27e85b448752369f0fbb232bda92e770b07d8a8576942ba9a9",
+    timestamp: "2026-12-30T18:54:00Z",
     source: "verified-testnet",
   },
   {
     policyId: "1",
     amountXlm: "0.50 XLM",
-    merchant: "GBOX4VLER2VRPXL34NBDKM4WMLPB7LMBZ2CXKW7X433QHCAVCC5AW2LX",
-    txHash: "132e675183d72916b9efa12b8a00f118cd2f50d481fded41564a1f89d03cf0be",
-    nonce: "1e551f1c43f6fe8773307e5521a6917d1ff55e2805f7c57b5f50113014b3c7f9",
-    timestamp: "2026-12-30T18:26:45Z",
+    merchant: "GCI6O44DXE46K2TGG4PBUMRWUQMKKKHXJXKAKSFEVAEZF4E32RSNO545",
+    txHash: "b7d7735ca87964ece06da9bf401eb5407568ada2e9924693733bed90b3258b60",
+    nonce: "01b207038b05bdf0cd8622be9b4d2b0365eaa6e1569ad227c1f2b021e5d5421f",
+    timestamp: "2026-12-30T18:53:45Z",
     source: "verified-testnet",
   },
 ];
@@ -90,7 +90,7 @@ export const SAMPLE_MERCHANTS = [
   {
     label: "Policy #1 Approved Merchant",
     policyId: 1,
-    address: "GBOX4VLER2VRPXL34NBDKM4WMLPB7LMBZ2CXKW7X433QHCAVCC5AW2LX",
+    address: "GCI6O44DXE46K2TGG4PBUMRWUQMKKKHXJXKAKSFEVAEZF4E32RSNO545",
   },
   {
     label: "Unapproved Payee (Blocked)",
@@ -481,6 +481,21 @@ export async function submitOwnerSetMerchant(
       nativeToScVal(policyId, { type: "u64" }),
       new Address(merchantAddress.trim()).toScVal(),
       nativeToScVal(allowed, { type: "bool" })
+    )
+  );
+}
+
+export async function submitOwnerRotateAgent(
+  ownerAddress: string,
+  policyId: bigint,
+  newAgentAddress: string
+): Promise<string> {
+  return submitFreighterOp(
+    ownerAddress,
+    contract.call(
+      "rotate_agent",
+      nativeToScVal(policyId, { type: "u64" }),
+      new Address(newAgentAddress.trim()).toScVal()
     )
   );
 }
