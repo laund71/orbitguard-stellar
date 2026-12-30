@@ -208,15 +208,64 @@ export class OrbitGuardX402Server {
     }
 
     // Verify X-PAYMENT proof against on-chain Soroban PaymentReceipt
-    let proof: X402PaymentProof;
+    let rawProof: unknown;
     try {
-      proof = decodeBase64Json<X402PaymentProof>(paymentHeader);
+      rawProof = decodeBase64Json<unknown>(paymentHeader);
     } catch {
-      return this.sendJson(res, 400, { error: "Malformed X-PAYMENT header" });
+      return this.sendJson(res, 400, {
+        code: "MALFORMED_PAYMENT_HEADER",
+        error: "Malformed X-PAYMENT header (expected base64-encoded JSON)",
+      });
+    }
+
+    if (!rawProof || typeof rawProof !== "object" || Array.isArray(rawProof)) {
+      return this.sendJson(res, 400, {
+        code: "INVALID_PAYMENT_PROOF",
+        error: "X-PAYMENT payload must be a JSON object",
+      });
+    }
+
+    const proof = rawProof as Partial<X402PaymentProof>;
+    if (proof.x402Version !== 2) {
+      return this.sendJson(res, 400, {
+        code: "UNSUPPORTED_X402_VERSION",
+        error: "Unsupported x402Version (expected 2)",
+      });
+    }
+    if (proof.scheme !== "soroban-policy-vault") {
+      return this.sendJson(res, 400, {
+        code: "UNSUPPORTED_SCHEME",
+        error: "Unsupported payment scheme (expected soroban-policy-vault)",
+      });
+    }
+    if (proof.network !== "stellar:testnet") {
+      return this.sendJson(res, 400, {
+        code: "WRONG_NETWORK",
+        error: "Wrong network in X-PAYMENT proof (expected stellar:testnet)",
+      });
+    }
+    if (typeof proof.nonce !== "string" || !/^[0-9a-fA-F]{64}$/.test(proof.nonce)) {
+      return this.sendJson(res, 400, {
+        code: "INVALID_NONCE",
+        error: "Invalid nonce format (expected 64-char hex string)",
+      });
+    }
+    if (typeof proof.txHash !== "string" || proof.txHash.trim().length < 16) {
+      return this.sendJson(res, 400, {
+        code: "INVALID_TX_HASH",
+        error: "Missing or invalid txHash in X-PAYMENT proof",
+      });
+    }
+    if (typeof proof.policyId !== "string" || !/^\d+$/.test(proof.policyId)) {
+      return this.sendJson(res, 400, {
+        code: "INVALID_POLICY_ID",
+        error: "Missing or non-numeric policyId in X-PAYMENT proof",
+      });
     }
 
     if (this.consumedNonces.has(proof.nonce)) {
       return this.sendJson(res, 409, {
+        code: "REPLAY_BLOCKED",
         error: "Payment nonce already consumed (replay blocked)",
       });
     }
@@ -224,11 +273,15 @@ export class OrbitGuardX402Server {
     const challenge = this.issuedNonces.get(proof.nonce);
     if (!challenge || challenge.path !== spec.path) {
       return this.sendJson(res, 402, {
-        error: "Unknown or mismatched payment nonce",
+        code: "UNKNOWN_OR_MISMATCHED_NONCE",
+        error: "Unknown, expired-across-restart, or mismatched payment nonce",
       });
     }
     if (Math.floor(Date.now() / 1000) > challenge.expiresAt) {
-      return this.sendJson(res, 402, { error: "Payment challenge expired" });
+      return this.sendJson(res, 402, {
+        code: "CHALLENGE_EXPIRED",
+        error: "Payment challenge expired",
+      });
     }
 
     let receipt: PaymentReceiptState | null;
@@ -236,27 +289,38 @@ export class OrbitGuardX402Server {
       receipt = await this.lookupReceipt(proof.nonce);
     } catch (err) {
       return this.sendJson(res, 502, {
+        code: "RPC_UNAVAILABLE",
         error: `Failed to verify receipt on Stellar RPC: ${String(err)}`,
       });
     }
 
     if (!receipt) {
       return this.sendJson(res, 402, {
+        code: "RECEIPT_NOT_FOUND",
         error: "No on-chain PaymentReceipt found for nonce",
+      });
+    }
+    if (receipt.policy_id.toString() !== proof.policyId) {
+      return this.sendJson(res, 402, {
+        code: "POLICY_MISMATCH",
+        error: "On-chain receipt policy_id does not match proof policyId",
       });
     }
     if (receipt.merchant !== challenge.payTo) {
       return this.sendJson(res, 402, {
+        code: "MERCHANT_MISMATCH",
         error: "On-chain receipt merchant does not match endpoint payTo",
       });
     }
     if (receipt.token !== this.assetContractId) {
       return this.sendJson(res, 402, {
+        code: "ASSET_MISMATCH",
         error: "On-chain receipt asset does not match required token",
       });
     }
     if (receipt.amount < challenge.amountStroops) {
       return this.sendJson(res, 402, {
+        code: "UNDERPAYMENT",
         error: "On-chain receipt amount is less than required price",
       });
     }
