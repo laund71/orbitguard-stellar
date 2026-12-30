@@ -70,7 +70,7 @@ fn happy_path_create_and_pay_x402() {
         &merchants,
     );
     assert_eq!(policy_id, 1);
-    assert_eq!(f.vault.version(), 1);
+    assert_eq!(f.vault.version(), 2);
     assert!(f.vault.is_merchant_allowed(&policy_id, &f.merchant));
     assert!(!f.vault.is_merchant_allowed(&policy_id, &f.untrusted));
 
@@ -81,7 +81,10 @@ fn happy_path_create_and_pay_x402() {
     assert_eq!(receipt.merchant, f.merchant);
     assert_eq!(f.token.balance(&f.merchant), 5_000_000);
 
-    let stored = f.vault.get_receipt(&n1).expect("receipt stored");
+    let stored = f
+        .vault
+        .get_receipt(&policy_id, &n1)
+        .expect("receipt stored");
     assert_eq!(stored, receipt);
 
     let policy = f.vault.get_policy(&policy_id);
@@ -748,4 +751,243 @@ fn rejects_unauthorized_update_limits_without_owner_auth() {
 fn rejects_unauthorized_set_paused_without_owner_auth() {
     let (_env, vault, _owner, _agent, _merchant, pid) = setup_no_auth_policy();
     vault.set_paused(&pid, &true);
+}
+
+fn create_std_policy(f: &Fixture) -> u64 {
+    f.vault.create_policy(
+        &f.owner,
+        &f.agent,
+        &f.token_id,
+        &20_000_000,
+        &50_000_000,
+        &40_000_000,
+        &0,
+        &vec![&f.env, f.merchant.clone()],
+    )
+}
+
+#[test]
+fn receipts_are_isolated_per_policy_id_preventing_cross_policy_nonce_burn() {
+    let f = setup();
+    let pid1 = create_std_policy(&f);
+
+    let owner2 = Address::generate(&f.env);
+    let agent2 = Address::generate(&f.env);
+    let sac = StellarAssetClient::new(&f.env, &f.token_id);
+    sac.mint(&owner2, &50_000_000);
+    let pid2 = f.vault.create_policy(
+        &owner2,
+        &agent2,
+        &f.token_id,
+        &10_000_000,
+        &20_000_000,
+        &20_000_000,
+        &0,
+        &vec![&f.env, f.merchant.clone()],
+    );
+
+    let shared_nonce = nonce(&f.env, 77);
+    let r1 = f
+        .vault
+        .pay_x402(&pid1, &f.merchant, &5_000_000, &shared_nonce);
+    assert_eq!(r1.policy_id, pid1);
+
+    // Same nonce on a different policy must succeed (no cross-policy DoS)
+    let r2 = f
+        .vault
+        .pay_x402(&pid2, &f.merchant, &6_000_000, &shared_nonce);
+    assert_eq!(r2.policy_id, pid2);
+    assert_eq!(r2.amount, 6_000_000);
+
+    // Both receipts are independently retrievable by (policy_id, nonce)
+    assert_eq!(
+        f.vault.get_receipt(&pid1, &shared_nonce).unwrap().amount,
+        5_000_000
+    );
+    assert_eq!(
+        f.vault.get_receipt(&pid2, &shared_nonce).unwrap().amount,
+        6_000_000
+    );
+
+    // Same nonce replayed on the same policy is still rejected
+    let replay = f
+        .vault
+        .try_pay_x402(&pid1, &f.merchant, &1_000_000, &shared_nonce);
+    assert_eq!(replay, Err(Ok(VaultError::NonceAlreadyUsed)));
+}
+
+#[test]
+fn rejects_vault_self_address_as_merchant_withdraw_dest_or_token() {
+    let f = setup();
+    let self_addr = f.vault.address.clone();
+
+    let bad_create = f.vault.try_create_policy(
+        &f.owner,
+        &f.agent,
+        &f.token_id,
+        &10_000_000,
+        &20_000_000,
+        &10_000_000,
+        &0,
+        &vec![&f.env, self_addr.clone()],
+    );
+    assert_eq!(bad_create, Err(Ok(VaultError::InvalidAddress)));
+
+    let bad_token = f.vault.try_create_policy(
+        &f.owner,
+        &f.agent,
+        &self_addr,
+        &10_000_000,
+        &20_000_000,
+        &0,
+        &0,
+        &vec![&f.env, f.merchant.clone()],
+    );
+    assert_eq!(bad_token, Err(Ok(VaultError::InvalidAddress)));
+
+    let pid = create_std_policy(&f);
+
+    let bad_merchant = f.vault.try_set_merchant(&pid, &self_addr, &true);
+    assert_eq!(bad_merchant, Err(Ok(VaultError::InvalidAddress)));
+
+    let bad_withdraw = f.vault.try_withdraw(&pid, &1_000_000, &self_addr);
+    assert_eq!(bad_withdraw, Err(Ok(VaultError::InvalidAddress)));
+
+    let bad_pay = f
+        .vault
+        .try_pay_x402(&pid, &self_addr, &1_000_000, &nonce(&f.env, 88));
+    assert_eq!(bad_pay, Err(Ok(VaultError::InvalidAddress)));
+}
+
+#[test]
+fn token_allowlist_restricts_new_policies_to_configured_assets() {
+    let f = setup();
+    let admin = Address::generate(&f.env);
+
+    let other_admin = Address::generate(&f.env);
+    let other_sac = f.env.register_stellar_asset_contract_v2(other_admin);
+    let other_token_id = other_sac.address();
+    let other_token_client = StellarAssetClient::new(&f.env, &other_token_id);
+    other_token_client.mint(&f.owner, &50_000_000);
+
+    assert!(f.vault.is_token_allowed(&other_token_id));
+
+    f.vault.init(&admin, &vec![&f.env, f.token_id.clone()]);
+    assert!(f.vault.is_token_allowed(&f.token_id));
+    assert!(!f.vault.is_token_allowed(&other_token_id));
+
+    let reinit = f.vault.try_init(&admin, &vec![&f.env, f.token_id.clone()]);
+    assert_eq!(reinit, Err(Ok(VaultError::AlreadyInitialized)));
+
+    let rejected = f.vault.try_create_policy(
+        &f.owner,
+        &f.agent,
+        &other_token_id,
+        &10_000_000,
+        &20_000_000,
+        &10_000_000,
+        &0,
+        &vec![&f.env, f.merchant.clone()],
+    );
+    assert_eq!(rejected, Err(Ok(VaultError::TokenNotAllowed)));
+
+    let pid = create_std_policy(&f);
+    assert_eq!(pid, 1);
+
+    f.vault.set_allowed_token(&other_token_id, &true);
+    assert!(f.vault.is_token_allowed(&other_token_id));
+    let pid2 = f.vault.create_policy(
+        &f.owner,
+        &f.agent,
+        &other_token_id,
+        &10_000_000,
+        &20_000_000,
+        &10_000_000,
+        &0,
+        &vec![&f.env, f.merchant.clone()],
+    );
+    assert_eq!(pid2, 2);
+
+    f.vault.set_allowed_token(&other_token_id, &false);
+    assert!(!f.vault.is_token_allowed(&other_token_id));
+}
+
+#[test]
+fn emits_events_for_deposit_withdraw_merchant_and_limit_updates() {
+    use soroban_sdk::testutils::Events;
+
+    let f = setup();
+    let pid = create_std_policy(&f);
+
+    f.vault.deposit(&pid, &5_000_000);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.vault.address)
+            .events()
+            .len(),
+        1,
+        "deposit should emit DepositEvent"
+    );
+
+    f.vault.withdraw(&pid, &2_000_000, &f.owner);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.vault.address)
+            .events()
+            .len(),
+        1,
+        "withdraw should emit WithdrawEvent"
+    );
+
+    let new_merchant = Address::generate(&f.env);
+    f.vault.set_merchant(&pid, &new_merchant, &true);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.vault.address)
+            .events()
+            .len(),
+        1,
+        "set_merchant should emit MerchantUpdatedEvent"
+    );
+
+    f.vault.update_limits(&pid, &15_000_000, &30_000_000, &0);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.vault.address)
+            .events()
+            .len(),
+        1,
+        "update_limits should emit LimitsUpdatedEvent"
+    );
+}
+
+#[test]
+fn extends_ttls_on_pay_x402_owner_ops_and_extend_receipt_ttl() {
+    let f = setup();
+    let pid = create_std_policy(&f);
+    let n = nonce(&f.env, 91);
+    f.vault.pay_x402(&pid, &f.merchant, &5_000_000, &n);
+
+    f.env.ledger().with_mut(|li| {
+        li.sequence_number += 40_000;
+    });
+    f.vault.extend_receipt_ttl(&pid, &n);
+    f.vault.deposit(&pid, &1_000_000);
+    f.vault.set_merchant(&pid, &f.merchant, &true);
+    f.vault.update_limits(&pid, &20_000_000, &50_000_000, &0);
+    f.vault.set_paused(&pid, &false);
+
+    let r = f
+        .vault
+        .get_receipt(&pid, &n)
+        .expect("receipt still alive after TTL bump");
+    assert_eq!(r.amount, 5_000_000);
 }

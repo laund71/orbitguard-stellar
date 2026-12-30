@@ -2,6 +2,7 @@
 name = "orbitguard-policy-vault"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.91"
 license = "MIT"
 description = "On-chain spending-policy vault for AI agent x402 payments on Stellar Soroban (Protocol 30)"
 
