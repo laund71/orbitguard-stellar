@@ -20,6 +20,12 @@ If only Docker is available:
 docker compose up --build --abort-on-container-exit
 ```
 
+## Live Web Dashboard
+
+- Hosted on GitHub Pages: https://laund71.github.io/orbitguard-stellar/
+- Local dev server: `make ui`
+- Production build check: `make ui-build`
+
 ## Verification Commands
 
 ```bash

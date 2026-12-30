@@ -1,7 +1,13 @@
-.PHONY: demo test test-rust test-ts build-contract lint docker-demo
+.PHONY: demo ui ui-build test test-rust test-ts build-contract lint docker-demo
 
 demo:
 	./demo.sh
+
+ui:
+	cd web && ( [ -d node_modules ] || npm ci --no-audit --no-fund ) && npm run dev
+
+ui-build:
+	cd web && ( [ -d node_modules ] || npm ci --no-audit --no-fund ) && npm run build
 
 test: test-rust test-ts
 

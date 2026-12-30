@@ -9,7 +9,9 @@
     "test": "tsx --test tests/*.test.ts",
     "demo": "tsx src/demo/runDemo.ts",
     "cli": "tsx src/cli/orbitguard.ts",
-    "server": "tsx src/cli/orbitguard.ts serve"
+    "server": "tsx src/cli/orbitguard.ts serve",
+    "ui": "npm --prefix web run dev",
+    "ui:build": "npm --prefix web run build"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^17.4.0"

@@ -19,6 +19,19 @@ OrbitGuard targets two immediate audiences in Stellar's 2026 agentic-payments ec
 
 ---
 
+## Live Web Dashboard (Read-Only Demo Mode + Optional Freighter)
+
+- **Live GitHub Pages App:** https://laund71.github.io/orbitguard-stellar/
+- **Run locally:** `make ui` (starts Vite dev server at `http://127.0.0.1:5173`)
+
+The dashboard reads live **Stellar Testnet** contract state directly from Soroban RPC with zero wallet required: inspect any policy ID, view vault balance, per-tx cap, remaining daily budget with UTC reset countdown, pause status, run live on-chain `is_merchant_allowed` and `get_receipt(nonce)` checks, browse live `pay_x402` RPC events with `stellar.expert` links, or optionally connect Freighter / Varial for owner pause controls.
+
+| Desktop (1440px) | Mobile (390px) |
+| --- | --- |
+| ![OrbitGuard Desktop Dashboard](docs/screenshots/desktop-1440.png) | ![OrbitGuard Mobile Dashboard](docs/screenshots/mobile-390.png) |
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -44,7 +57,8 @@ sequenceDiagram
 
 ### Repository Layout
 
-- `contracts/policy-vault/` — Soroban Rust smart contract (`soroban-sdk 30.0.0`, Protocol 30) and 8 unit tests
+- `contracts/policy-vault/` — Soroban Rust smart contract (`soroban-sdk 30.0.0`, Protocol 30) and 22 unit tests
+- `web/` — Polished Vite + TypeScript live Testnet dashboard (Read-Only Demo Mode + optional Freighter)
 - `src/stellar/vaultClient.ts` — Typed `@stellar/stellar-sdk 17.4.0` Soroban RPC client and contract error mapper
 - `src/server/x402Server.ts` — HTTP `402 Payment Required` API server with live on-chain `get_receipt(nonce)` verification
 - `src/agent/agentClient.ts` — Autonomous x402 agent HTTP client backed by the Soroban policy vault
@@ -133,8 +147,8 @@ npm run typecheck
 npm test
 ```
 
-- **Soroban contract unit tests (8/8 passing):** happy-path policy creation & x402 payment, nonce replay protection, unapproved merchant rejection & revocation, per-tx cap, daily cap with UTC day rollover via ledger timestamp advance, pause/unpause, expiry, owner deposit/withdraw, multi-policy isolation, and strict unauthorized-caller rejection without mocked auth.
-- **TypeScript x402 tests (3/3 passing):** Soroban error-code mapping, 32-byte hex nonce validation, HTTP 402 challenge issuance, missing/underpaid receipt rejection, valid receipt verification, and HTTP 409 replay rejection.
+- **Soroban contract unit tests (22/22 passing):** happy-path policy creation & x402 payment, zero/negative amount rejection, exact per-tx & daily cap boundaries, exact UTC day rollover boundary, exact expiry timestamp boundary, nonce replay protection, merchant allowlist revocation & mid-day re-approval, idempotent double pause/unpause, over-balance withdrawal rejection, `i128::MAX` overflow guards, multi-policy isolation (including shared agent), and strict unauthorized-caller rejection for every owner/agent method without mocked auth.
+- **TypeScript x402 tests (10/10 passing):** Soroban error-code mapping, 32-byte hex nonce validation, malformed base64/JSON rejection (`400`), wrong network/scheme/version/nonce rejection (`400`), policy mismatch/merchant mismatch/asset mismatch/underpayment rejection (`402`), valid receipt verification (`200`), in-memory replay (`409`), replay across server restart (`402`), and unreachable RPC handling (`502`).
 
 ---
 
