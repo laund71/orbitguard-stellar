@@ -70,7 +70,7 @@ fn happy_path_create_and_pay_x402() {
         &merchants,
     );
     assert_eq!(policy_id, 1);
-    assert_eq!(f.vault.version(), 2);
+    assert_eq!(f.vault.version(), 3);
     assert!(f.vault.is_merchant_allowed(&policy_id, &f.merchant));
     assert!(!f.vault.is_merchant_allowed(&policy_id, &f.untrusted));
 
@@ -990,4 +990,46 @@ fn extends_ttls_on_pay_x402_owner_ops_and_extend_receipt_ttl() {
         .get_receipt(&pid, &n)
         .expect("receipt still alive after TTL bump");
     assert_eq!(r.amount, 5_000_000);
+}
+
+#[test]
+fn owner_can_rotate_agent_emits_event_and_rejects_self_address() {
+    use soroban_sdk::testutils::Events;
+
+    let f = setup();
+    let pid = create_std_policy(&f);
+    let new_agent = Address::generate(&f.env);
+
+    // Reject vault's own address
+    let bad = f.vault.try_rotate_agent(&pid, &f.vault.address);
+    assert_eq!(bad, Err(Ok(VaultError::InvalidAddress)));
+
+    // Owner rotates agent
+    f.vault.rotate_agent(&pid, &new_agent);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.vault.address)
+            .events()
+            .len(),
+        1,
+        "rotate_agent should emit AgentRotatedEvent"
+    );
+
+    let updated = f.vault.get_policy(&pid);
+    assert_eq!(updated.agent, new_agent);
+
+    // New agent can execute x402 payment and receipt records new_agent
+    let n = nonce(&f.env, 99);
+    let receipt = f.vault.pay_x402(&pid, &f.merchant, &5_000_000, &n);
+    assert_eq!(receipt.agent, new_agent);
+}
+
+#[test]
+#[should_panic]
+fn rejects_unauthorized_rotate_agent_without_owner_auth() {
+    let (env, vault, _owner, _agent, _merchant, pid) = setup_no_auth_policy();
+    let attacker_agent = Address::generate(&env);
+    vault.rotate_agent(&pid, &attacker_agent);
 }

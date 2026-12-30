@@ -160,6 +160,15 @@ pub struct TokenAllowlistEvent {
     pub allowed: bool,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRotatedEvent {
+    #[topic]
+    pub policy_id: u64,
+    pub old_agent: Address,
+    pub new_agent: Address,
+}
+
 #[contract]
 pub struct OrbitGuardPolicyVault;
 
@@ -167,7 +176,7 @@ pub struct OrbitGuardPolicyVault;
 impl OrbitGuardPolicyVault {
     /// Returns the contract schema version.
     pub fn version(_env: Env) -> u32 {
-        2
+        3
     }
 
     /// Optional one-time initialization to set an admin and an initial SEP-41 token allowlist.
@@ -520,6 +529,29 @@ impl OrbitGuardPolicyVault {
         }
         .publish(&env);
 
+        Ok(())
+    }
+
+    /// Rotates the delegated AI agent address for an existing policy vault without draining funds.
+    /// Owner only. Rejects the vault's own contract address as new_agent.
+    pub fn rotate_agent(env: Env, policy_id: u64, new_agent: Address) -> Result<(), VaultError> {
+        if new_agent == env.current_contract_address() {
+            return Err(VaultError::InvalidAddress);
+        }
+        let mut policy = load_policy(&env, policy_id)?;
+        policy.owner.require_auth();
+
+        let old_agent = policy.agent.clone();
+        policy.agent = new_agent.clone();
+        save_policy(&env, &policy);
+        bump_instance(&env);
+
+        AgentRotatedEvent {
+            policy_id,
+            old_agent,
+            new_agent,
+        }
+        .publish(&env);
         Ok(())
     }
 
