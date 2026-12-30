@@ -110,16 +110,49 @@ export function hexToBytes32(hex: string): Buffer {
   return Buffer.from(clean, "hex");
 }
 
-export async function fundWithFriendbot(publicKey: string): Promise<void> {
-  const res = await fetch(
-    `https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`
-  );
-  if (!res.ok) {
-    const body = await res.text();
-    if (!body.includes("createAccountAlreadyExist")) {
-      throw new Error(`Friendbot failed for ${publicKey}: ${res.status} ${body}`);
+async function withRetry<T>(
+  label: string,
+  fn: () => Promise<T>,
+  attempts = 3,
+  baseDelayMs = 700
+): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      // Never retry deterministic Soroban contract policy rejections
+      if (err instanceof VaultContractError && err.code !== null) {
+        throw err;
+      }
+      lastErr = err;
+      if (i < attempts) {
+        const delay = baseDelayMs * i;
+        await new Promise((r) => setTimeout(r, delay));
+      }
     }
   }
+  throw new Error(`${label} failed after ${attempts} attempts: ${String(lastErr)}`);
+}
+
+export async function fundWithFriendbot(publicKey: string): Promise<void> {
+  await withRetry(`Friendbot(${publicKey.slice(0, 8)})`, async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(
+        `https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`,
+        { signal: controller.signal }
+      );
+      if (!res.ok) {
+        const body = await res.text();
+        if (body.includes("createAccountAlreadyExist")) return;
+        throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }, 4, 1000);
 }
 
 export class OrbitGuardVaultClient {
@@ -144,7 +177,7 @@ export class OrbitGuardVaultClient {
     sourcePublicKey: string,
     operation: xdr.Operation
   ): Promise<T> {
-    const account = await this.server.getAccount(sourcePublicKey);
+    const account = await withRetry("getAccount", () => this.server.getAccount(sourcePublicKey));
     const tx = new TransactionBuilder(account, {
       fee: "100000",
       networkPassphrase: this.networkPassphrase,
@@ -167,7 +200,7 @@ export class OrbitGuardVaultClient {
     signer: Keypair,
     operation: xdr.Operation
   ): Promise<TxResult<T>> {
-    const account = await this.server.getAccount(signer.publicKey());
+    const account = await withRetry("getAccount", () => this.server.getAccount(signer.publicKey()));
     const tx = new TransactionBuilder(account, {
       fee: "1000000",
       networkPassphrase: this.networkPassphrase,
@@ -321,6 +354,19 @@ export class OrbitGuardVaultClient {
       nativeToScVal(nonceBuf, { type: "bytes" })
     );
     return this.simulateRead<PaymentReceiptState | null>(readerPublicKey, op);
+  }
+
+  async isMerchantAllowed(
+    readerPublicKey: string,
+    policyId: bigint,
+    merchantPublicKey: string
+  ): Promise<boolean> {
+    const op = this.contract.call(
+      "is_merchant_allowed",
+      nativeToScVal(policyId, { type: "u64" }),
+      new Address(merchantPublicKey).toScVal()
+    );
+    return this.simulateRead<boolean>(readerPublicKey, op);
   }
 
   async remainingDailyBudget(
