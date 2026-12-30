@@ -3,6 +3,7 @@ import {
   Contract,
   Keypair,
   Networks,
+  Operation,
   TransactionBuilder,
   nativeToScVal,
   rpc,
@@ -16,7 +17,7 @@ export const DEFAULT_NETWORK_PASSPHRASE =
   process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
 export const DEFAULT_CONTRACT_ID =
   process.env.ORBITGUARD_CONTRACT_ID ??
-  "CBR7I3EB6M3TB5W352TRKEKAN56X4UGKDZDG3HZMQKCIB42R2S6THRYA";
+  "CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK";
 export const TESTNET_XLM_SAC_ID =
   process.env.STELLAR_TOKEN_CONTRACT_ID ??
   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -34,6 +35,10 @@ export const VAULT_ERROR_CODES: Record<number, string> = {
   8: "ExceedsDailyLimit",
   9: "InsufficientVaultBalance",
   10: "NonceAlreadyUsed",
+  11: "InvalidAddress",
+  12: "TokenNotAllowed",
+  13: "AlreadyInitialized",
+  14: "NotAdmin",
 };
 
 export class VaultContractError extends Error {
@@ -107,7 +112,7 @@ export function hexToBytes32(hex: string): Buffer {
   if (clean.length !== 64 || !/^[0-9a-fA-F]+$/.test(clean)) {
     throw new Error(`Expected 32-byte hex nonce (64 hex chars), got length ${clean.length}`);
   }
-  return Buffer.from(clean, "hex");
+  return Buffer.from(clean.toLowerCase(), "hex");
 }
 
 async function withRetry<T>(
@@ -121,14 +126,12 @@ async function withRetry<T>(
     try {
       return await fn();
     } catch (err) {
-      // Never retry deterministic Soroban contract policy rejections
       if (err instanceof VaultContractError && err.code !== null) {
         throw err;
       }
       lastErr = err;
       if (i < attempts) {
-        const delay = baseDelayMs * i;
-        await new Promise((r) => setTimeout(r, delay));
+        await new Promise((r) => setTimeout(r, baseDelayMs * i));
       }
     }
   }
@@ -144,15 +147,14 @@ export async function fundWithFriendbot(publicKey: string): Promise<void> {
         `https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`,
         { signal: controller.signal }
       );
-      if (!res.ok) {
-        const body = await res.text();
-        if (body.includes("createAccountAlreadyExist")) return;
-        throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`);
-      }
+      if (res.ok) return;
+      const body = await res.text();
+      if (body.includes("createAccountAlreadyExist")) return;
+      throw new Error(`Friendbot HTTP ${res.status}: ${body.slice(0, 200)}`);
     } finally {
       clearTimeout(timer);
     }
-  }, 4, 1000);
+  });
 }
 
 export class OrbitGuardVaultClient {
@@ -177,7 +179,9 @@ export class OrbitGuardVaultClient {
     sourcePublicKey: string,
     operation: xdr.Operation
   ): Promise<T> {
-    const account = await withRetry("getAccount", () => this.server.getAccount(sourcePublicKey));
+    const account = await withRetry("getAccount", () =>
+      this.server.getAccount(sourcePublicKey)
+    );
     const tx = new TransactionBuilder(account, {
       fee: "100000",
       networkPassphrase: this.networkPassphrase,
@@ -196,28 +200,21 @@ export class OrbitGuardVaultClient {
     return scValToNative(sim.result.retval) as T;
   }
 
-  private async submitWrite<T>(
-    signer: Keypair,
-    operation: xdr.Operation
-  ): Promise<TxResult<T>> {
-    const account = await withRetry("getAccount", () => this.server.getAccount(signer.publicKey()));
-    const tx = new TransactionBuilder(account, {
-      fee: "1000000",
-      networkPassphrase: this.networkPassphrase,
-    })
-      .addOperation(operation)
-      .setTimeout(60)
-      .build();
-
-    const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) {
-      throw parseVaultError(sim.error);
+  private async sendAndPoll(
+    prepared: ReturnType<TransactionBuilder["build"]>
+  ): Promise<{ txHash: string; returnValue?: xdr.ScVal }> {
+    let sendRes: rpc.Api.SendTransactionResponse | null = null;
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      sendRes = await this.server.sendTransaction(prepared);
+      if (sendRes.status === "TRY_AGAIN_LATER") {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+        continue;
+      }
+      break;
     }
-
-    const prepared = rpc.assembleTransaction(tx, sim).build();
-    prepared.sign(signer);
-
-    const sendRes = await this.server.sendTransaction(prepared);
+    if (!sendRes || sendRes.status === "TRY_AGAIN_LATER") {
+      throw new Error("Stellar RPC returned TRY_AGAIN_LATER after retries");
+    }
     if (sendRes.status === "ERROR") {
       throw parseVaultError(
         `sendTransaction failed: ${JSON.stringify(sendRes.errorResult ?? sendRes)}`
@@ -228,14 +225,7 @@ export class OrbitGuardVaultClient {
     for (let attempt = 0; attempt < 40; attempt++) {
       const statusRes = await this.server.getTransaction(txHash);
       if (statusRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-        const retval = statusRes.returnValue
-          ? (scValToNative(statusRes.returnValue) as T)
-          : (undefined as T);
-        return {
-          txHash,
-          explorerUrl: explorerTxUrl(txHash),
-          result: retval,
-        };
+        return { txHash, returnValue: statusRes.returnValue };
       }
       if (statusRes.status === rpc.Api.GetTransactionStatus.FAILED) {
         throw parseVaultError(`Transaction ${txHash} failed on-chain`);
@@ -243,6 +233,80 @@ export class OrbitGuardVaultClient {
       await new Promise((r) => setTimeout(r, 1500));
     }
     throw new Error(`Timed out waiting for Stellar transaction ${txHash}`);
+  }
+
+  private async restoreArchivedEntries(
+    signer: Keypair,
+    restorePreamble: rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"]
+  ): Promise<void> {
+    const account = await withRetry("getAccount(restore)", () =>
+      this.server.getAccount(signer.publicKey())
+    );
+    const restoreTx = new TransactionBuilder(account, {
+      fee: restorePreamble.minResourceFee,
+      networkPassphrase: this.networkPassphrase,
+    })
+      .setSorobanData(restorePreamble.transactionData.build())
+      .addOperation(Operation.restoreFootprint({}))
+      .setTimeout(60)
+      .build();
+    restoreTx.sign(signer);
+    await this.sendAndPoll(restoreTx);
+  }
+
+  private async submitWrite<T>(
+    signer: Keypair,
+    operation: xdr.Operation
+  ): Promise<TxResult<T>> {
+    const buildAndSimulate = async () => {
+      const account = await withRetry("getAccount", () =>
+        this.server.getAccount(signer.publicKey())
+      );
+      const tx = new TransactionBuilder(account, {
+        fee: "1000000",
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(operation)
+        .setTimeout(60)
+        .build();
+      const sim = await this.server.simulateTransaction(tx);
+      return { tx, sim };
+    };
+
+    let { tx, sim } = await buildAndSimulate();
+    if (rpc.Api.isSimulationError(sim)) {
+      throw parseVaultError(sim.error);
+    }
+
+    // Automatically restore archived Soroban state if required by simulation
+    if (rpc.Api.isSimulationRestore(sim)) {
+      await this.restoreArchivedEntries(signer, sim.restorePreamble);
+      ({ tx, sim } = await buildAndSimulate());
+      if (rpc.Api.isSimulationError(sim)) {
+        throw parseVaultError(sim.error);
+      }
+    }
+
+    const prepared = rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(signer);
+
+    const { txHash, returnValue } = await this.sendAndPoll(prepared);
+    const retval = returnValue
+      ? (scValToNative(returnValue) as T)
+      : (undefined as T);
+    return {
+      txHash,
+      explorerUrl: explorerTxUrl(txHash),
+      result: retval,
+    };
+  }
+
+  async confirmTransaction(txHash: string): Promise<boolean> {
+    if (!/^[0-9a-fA-F]{64}$/.test(txHash)) {
+      return false;
+    }
+    const statusRes = await this.server.getTransaction(txHash.toLowerCase());
+    return statusRes.status === rpc.Api.GetTransactionStatus.SUCCESS;
   }
 
   async createPolicy(params: {
@@ -272,50 +336,17 @@ export class OrbitGuardVaultClient {
     return this.submitWrite<bigint>(params.owner, op);
   }
 
-  async payX402(params: {
-    agent: Keypair;
+  async deposit(params: {
+    owner: Keypair;
     policyId: bigint;
-    merchantPublicKey: string;
     amountStroops: bigint;
-    nonceHex: string;
-  }): Promise<TxResult<PaymentReceiptState>> {
-    const nonceBuf = hexToBytes32(params.nonceHex);
+  }): Promise<TxResult<bigint>> {
     const op = this.contract.call(
-      "pay_x402",
+      "deposit",
       nativeToScVal(params.policyId, { type: "u64" }),
-      new Address(params.merchantPublicKey).toScVal(),
-      nativeToScVal(params.amountStroops, { type: "i128" }),
-      nativeToScVal(nonceBuf, { type: "bytes" })
+      nativeToScVal(params.amountStroops, { type: "i128" })
     );
-    return this.submitWrite<PaymentReceiptState>(params.agent, op);
-  }
-
-  async setPaused(params: {
-    owner: Keypair;
-    policyId: bigint;
-    paused: boolean;
-  }): Promise<TxResult<void>> {
-    const op = this.contract.call(
-      "set_paused",
-      nativeToScVal(params.policyId, { type: "u64" }),
-      nativeToScVal(params.paused, { type: "bool" })
-    );
-    return this.submitWrite<void>(params.owner, op);
-  }
-
-  async setMerchant(params: {
-    owner: Keypair;
-    policyId: bigint;
-    merchantPublicKey: string;
-    allowed: boolean;
-  }): Promise<TxResult<void>> {
-    const op = this.contract.call(
-      "set_merchant",
-      nativeToScVal(params.policyId, { type: "u64" }),
-      new Address(params.merchantPublicKey).toScVal(),
-      nativeToScVal(params.allowed, { type: "bool" })
-    );
-    return this.submitWrite<void>(params.owner, op);
+    return this.submitWrite<bigint>(params.owner, op);
   }
 
   async withdraw(params: {
@@ -333,31 +364,78 @@ export class OrbitGuardVaultClient {
     return this.submitWrite<bigint>(params.owner, op);
   }
 
-  async getPolicy(
-    readerPublicKey: string,
-    policyId: bigint
-  ): Promise<PolicyState> {
+  async setMerchant(params: {
+    owner: Keypair;
+    policyId: bigint;
+    merchantPublicKey: string;
+    allowed: boolean;
+  }): Promise<TxResult<void>> {
+    const op = this.contract.call(
+      "set_merchant",
+      nativeToScVal(params.policyId, { type: "u64" }),
+      new Address(params.merchantPublicKey).toScVal(),
+      nativeToScVal(params.allowed, { type: "bool" })
+    );
+    return this.submitWrite<void>(params.owner, op);
+  }
+
+  async updateLimits(params: {
+    owner: Keypair;
+    policyId: bigint;
+    perTxLimitStroops: bigint;
+    dailyLimitStroops: bigint;
+    expiresAtUnix?: bigint;
+  }): Promise<TxResult<void>> {
+    const op = this.contract.call(
+      "update_limits",
+      nativeToScVal(params.policyId, { type: "u64" }),
+      nativeToScVal(params.perTxLimitStroops, { type: "i128" }),
+      nativeToScVal(params.dailyLimitStroops, { type: "i128" }),
+      nativeToScVal(params.expiresAtUnix ?? 0n, { type: "u64" })
+    );
+    return this.submitWrite<void>(params.owner, op);
+  }
+
+  async setPaused(params: {
+    owner: Keypair;
+    policyId: bigint;
+    paused: boolean;
+  }): Promise<TxResult<void>> {
+    const op = this.contract.call(
+      "set_paused",
+      nativeToScVal(params.policyId, { type: "u64" }),
+      nativeToScVal(params.paused, { type: "bool" })
+    );
+    return this.submitWrite<void>(params.owner, op);
+  }
+
+  async payX402(params: {
+    agent: Keypair;
+    policyId: bigint;
+    merchantPublicKey: string;
+    amountStroops: bigint;
+    nonceHex: string;
+  }): Promise<TxResult<PaymentReceiptState>> {
+    const op = this.contract.call(
+      "pay_x402",
+      nativeToScVal(params.policyId, { type: "u64" }),
+      new Address(params.merchantPublicKey).toScVal(),
+      nativeToScVal(params.amountStroops, { type: "i128" }),
+      xdr.ScVal.scvBytes(hexToBytes32(params.nonceHex))
+    );
+    return this.submitWrite<PaymentReceiptState>(params.agent, op);
+  }
+
+  async getPolicy(sourcePublicKey: string, policyId: bigint): Promise<PolicyState> {
     const op = this.contract.call(
       "get_policy",
       nativeToScVal(policyId, { type: "u64" })
     );
-    return this.simulateRead<PolicyState>(readerPublicKey, op);
-  }
-
-  async getReceipt(
-    readerPublicKey: string,
-    nonceHex: string
-  ): Promise<PaymentReceiptState | null> {
-    const nonceBuf = hexToBytes32(nonceHex);
-    const op = this.contract.call(
-      "get_receipt",
-      nativeToScVal(nonceBuf, { type: "bytes" })
-    );
-    return this.simulateRead<PaymentReceiptState | null>(readerPublicKey, op);
+    return this.simulateRead<PolicyState>(sourcePublicKey, op);
   }
 
   async isMerchantAllowed(
-    readerPublicKey: string,
+    sourcePublicKey: string,
     policyId: bigint,
     merchantPublicKey: string
   ): Promise<boolean> {
@@ -366,17 +444,30 @@ export class OrbitGuardVaultClient {
       nativeToScVal(policyId, { type: "u64" }),
       new Address(merchantPublicKey).toScVal()
     );
-    return this.simulateRead<boolean>(readerPublicKey, op);
+    return this.simulateRead<boolean>(sourcePublicKey, op);
+  }
+
+  async getReceipt(
+    sourcePublicKey: string,
+    policyId: bigint,
+    nonceHex: string
+  ): Promise<PaymentReceiptState | null> {
+    const op = this.contract.call(
+      "get_receipt",
+      nativeToScVal(policyId, { type: "u64" }),
+      xdr.ScVal.scvBytes(hexToBytes32(nonceHex))
+    );
+    return this.simulateRead<PaymentReceiptState | null>(sourcePublicKey, op);
   }
 
   async remainingDailyBudget(
-    readerPublicKey: string,
+    sourcePublicKey: string,
     policyId: bigint
   ): Promise<bigint> {
     const op = this.contract.call(
       "remaining_daily_budget",
       nativeToScVal(policyId, { type: "u64" })
     );
-    return this.simulateRead<bigint>(readerPublicKey, op);
+    return this.simulateRead<bigint>(sourcePublicKey, op);
   }
 }

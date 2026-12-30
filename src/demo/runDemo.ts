@@ -95,7 +95,7 @@ export async function runDemo(): Promise<void> {
   const { baseUrl } = await server.start();
   console.log(`\n[3/7] Started x402 Paid API Server at ${baseUrl}\n`);
 
-  const agentClient = new OrbitGuardAgentClient(vault, agent, policyId);
+  const agentClient = new OrbitGuardAgentClient({ vault, agentKeypair: agent, policyId });
 
   try {
     // Scenario A: Allowed x402 payment (0.5 XLM -> approved merchant)
