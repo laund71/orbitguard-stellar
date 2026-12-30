@@ -52,7 +52,7 @@ export class VaultContractError extends Error {
 }
 
 export function parseVaultError(rawError: string): VaultContractError {
-  const match = rawError.match(/Error(Contract,s*#(d+))/);
+  const match = rawError.match(/Error\(Contract,\s*#(\d+)\)/);
   if (match) {
     const code = Number(match[1]);
     const name = VAULT_ERROR_CODES[code] ?? `ContractError#${code}`;
