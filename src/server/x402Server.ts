@@ -36,7 +36,7 @@ export type ReceiptLookupFn = (
   nonceHex: string
 ) => Promise<PaymentReceiptState | null>;
 
-export type TxConfirmFn = (txHash: string) => Promise<boolean>;
+export type TxConfirmFn = (txHash: string, policyId: bigint, nonceHex: string) => Promise<boolean>;
 
 export interface X402ServerOptions {
   port?: number;
@@ -97,7 +97,7 @@ export class OrbitGuardX402Server {
         vaultClient.getReceipt(options.readerPublicKey, policyId, nonceHex));
     this.confirmTx =
       options.confirmTx ??
-      ((txHash) => vaultClient.confirmTransaction(txHash));
+      ((txHash, policyId, nonceHex) => vaultClient.confirmTransaction(txHash, policyId, nonceHex));
 
     const specs: PaidEndpointSpec[] = [
       {
@@ -244,7 +244,7 @@ export class OrbitGuardX402Server {
         service: "orbitguard-x402-server",
         vaultContract: this.vaultContractId,
         network: this.network,
-        schemes: ["soroban-policy-vault", "exact"],
+        schemes: this.exactFacilitator ? ["soroban-policy-vault", "exact"] : ["soroban-policy-vault"],
       });
     }
 
@@ -295,6 +295,7 @@ export class OrbitGuardX402Server {
         vaultContract: this.vaultContractId,
         nonce,
         expiresAt,
+        includeExactScheme: Boolean(this.exactFacilitator),
       });
 
       const flatRequirement: X402PaymentRequirement = {
@@ -464,7 +465,7 @@ export class OrbitGuardX402Server {
       try {
         [receipt, txConfirmed] = await Promise.all([
           this.lookupReceipt(policyIdBigInt, normalizedNonce),
-          this.confirmTx(normalizedTxHash),
+          this.confirmTx(normalizedTxHash, policyIdBigInt, normalizedNonce),
         ]);
       } catch {
         return this.sendJson(res, 502, {

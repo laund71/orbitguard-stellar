@@ -68,7 +68,7 @@ test("x402 server emits canonical x402 v2 PAYMENT-REQUIRED and accepts PAYMENT-S
     readerPublicKey: READER,
     lookupReceipt: async (policyId, nonce) =>
       receipts.get(`${policyId}:${nonce}`) ?? null,
-    confirmTx: async (txHash) => txHash === VALID_TX_HASH,
+    confirmTx: async (txHash, policyId, nonceHex) => txHash === VALID_TX_HASH && policyId === 1n && nonceHex.length === 64,
   });
 
   const { baseUrl } = await server.start();
@@ -81,9 +81,8 @@ test("x402 server emits canonical x402 v2 PAYMENT-REQUIRED and accepts PAYMENT-S
 
     const std = decodeBase64Json<X402StandardPaymentRequired>(header);
     assert.equal(std.x402Version, 2);
-    assert.equal(std.accepts.length, 2);
+    assert.equal(std.accepts.length, 1, "exact must not be advertised without an ExactFacilitator");
     assert.equal(std.accepts[0].scheme, "soroban-policy-vault");
-    assert.equal(std.accepts[1].scheme, "exact");
 
     const parsedReq = parsePolicyVaultRequirement(header);
     assert.ok(parsedReq);
@@ -352,7 +351,7 @@ test("standard x402 exact scheme works via pluggable ExactFacilitator", async ()
 test("agentClient validates network, asset, vault, expiry, and local maxAmount before calling payX402", async () => {
   let payCalled = false;
   const fakeVault = {
-    contractId: "CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK",
+    contractId: "CABZXBUBFJYE6UZYWBTBMLJRYNPGZTOHA4PBG7AOJI3IZQ5WHQEJJMTR",
     payX402: async () => {
       payCalled = true;
       throw new Error("should not be called");
@@ -452,6 +451,54 @@ test("rejects policy_id, merchant, asset mismatch, and underpayment on receipt",
       const body = (await r2.json()) as { code: string };
       assert.equal(body.code, s.expectedCode);
     }
+  } finally {
+    await server.stop();
+  }
+});
+
+
+test("txHash confirmation binds to matching (policyId, nonce) and rejects mismatched tx proofs", async () => {
+  const receipts = new Map<string, PaymentReceiptState>();
+  let confirmedArgs: { txHash: string; policyId: bigint; nonceHex: string } | null = null;
+  const server = new OrbitGuardX402Server({
+    port: 0,
+    approvedMerchant: APPROVED,
+    untrustedMerchant: UNTRUSTED,
+    readerPublicKey: READER,
+    lookupReceipt: async (policyId, nonce) =>
+      receipts.get(`${policyId}:${nonce}`) ?? null,
+    confirmTx: async (txHash, policyId, nonceHex) => {
+      confirmedArgs = { txHash, policyId, nonceHex };
+      // Simulate txHash belonging to a different nonce/policy
+      return false;
+    },
+  });
+
+  const { baseUrl } = await server.start();
+  try {
+    const r1 = await fetch(`${baseUrl}/api/v1/market-signal`);
+    const req = parsePolicyVaultRequirement(r1.headers.get("payment-required")!)!;
+    receipts.set(`1:${req.nonce}`, makeReceipt(req.nonce));
+
+    const r2 = await fetch(`${baseUrl}/api/v1/market-signal`, {
+      headers: {
+        "PAYMENT-SIGNATURE": encodeBase64Json(
+          buildStandardPaymentPayload({
+            requirement: req,
+            txHash: VALID_TX_HASH,
+            policyId: "1",
+          })
+        ),
+      },
+    });
+    assert.equal(r2.status, 402);
+    const body = (await r2.json()) as { code: string };
+    assert.equal(body.code, "TX_NOT_CONFIRMED");
+    assert.deepEqual(confirmedArgs, {
+      txHash: VALID_TX_HASH,
+      policyId: 1n,
+      nonceHex: req.nonce,
+    });
   } finally {
     await server.stop();
   }

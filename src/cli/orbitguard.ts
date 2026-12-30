@@ -189,6 +189,30 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === "rotate-agent") {
+    const owner = loadOwnerKeypair(args);
+    const policyArg = getArg(args, "--policy");
+    const newAgent = getArg(args, "--new-agent");
+    if (!policyArg || !newAgent) {
+      console.error("Usage: orbitguard rotate-agent --policy <id> --new-agent <G...> [--owner-secret <S...>]");
+      process.exit(1);
+    }
+    const client = new OrbitGuardVaultClient({ contractId });
+    const tx = await client.rotateAgent({
+      owner,
+      policyId: BigInt(policyArg),
+      newAgentPublicKey: newAgent,
+    });
+    console.log("Agent Rotated:");
+    console.log({
+      policyId: policyArg,
+      newAgent,
+      txHash: tx.txHash,
+      explorerUrl: tx.explorerUrl,
+    });
+    return;
+  }
+
   if (cmd === "serve") {
     const port = Number(getArg(args, "--port") ?? process.env.X402_SERVER_PORT ?? 4020);
     const reader = Keypair.random();
@@ -221,6 +245,7 @@ Commands:
   deposit        --policy <id> --amount <xlm>     Deposit XLM into an existing policy vault (owner)
   allow-merchant --policy <id> --merchant <G...> [--revoke]
                                                   Allowlist or revoke a merchant on a policy vault (owner)
+  rotate-agent   --policy <id> --new-agent <G...> Rotate the delegated AI agent key on a policy (owner)
   serve          [--port 4020]                    Start standalone x402 paid HTTP API server
 `);
 }

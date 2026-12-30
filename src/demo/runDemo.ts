@@ -112,9 +112,9 @@ export async function runDemo(): Promise<void> {
     });
 
     // Scenario B: Replay attack blocked
-    console.log("[5/7] Scenario B: Replaying previous X-PAYMENT proof header...");
+    console.log("[5/7] Scenario B: Replaying previous PAYMENT-SIGNATURE proof header...");
     const replayRes = await fetch(`${baseUrl}/api/v1/market-signal`, {
-      headers: { "X-PAYMENT": resA.paymentProofHeader ?? "" },
+      headers: { "PAYMENT-SIGNATURE": resA.paymentProofHeader ?? "" },
     });
     const okB = replayRes.status === 409;
     console.log(`  Replay attempt -> HTTP ${replayRes.status} (expected 409 Conflict)`);

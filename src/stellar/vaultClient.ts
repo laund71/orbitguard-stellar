@@ -17,7 +17,7 @@ export const DEFAULT_NETWORK_PASSPHRASE =
   process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
 export const DEFAULT_CONTRACT_ID =
   process.env.ORBITGUARD_CONTRACT_ID ??
-  "CAQDCHCOMME553GJA73PN6N5M2VPXS47WI67JNKLEENERZ6LTHDKLJXK";
+  "CABZXBUBFJYE6UZYWBTBMLJRYNPGZTOHA4PBG7AOJI3IZQ5WHQEJJMTR";
 export const TESTNET_XLM_SAC_ID =
   process.env.STELLAR_TOKEN_CONTRACT_ID ??
   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -301,12 +301,63 @@ export class OrbitGuardVaultClient {
     };
   }
 
-  async confirmTransaction(txHash: string): Promise<boolean> {
+  /**
+   * Confirms that txHash succeeded on Stellar RPC AND, when expectedPolicyId and
+   * expectedNonceHex are supplied, binds the transaction to an X402PaymentEvent
+   * emitted by THIS vault contract for that exact (policy_id, nonce).
+   */
+  async confirmTransaction(
+    txHash: string,
+    expectedPolicyId?: bigint,
+    expectedNonceHex?: string
+  ): Promise<boolean> {
     if (!/^[0-9a-fA-F]{64}$/.test(txHash)) {
       return false;
     }
     const statusRes = await this.server.getTransaction(txHash.toLowerCase());
-    return statusRes.status === rpc.Api.GetTransactionStatus.SUCCESS;
+    if (statusRes.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      return false;
+    }
+    if (expectedPolicyId === undefined && expectedNonceHex === undefined) {
+      return true;
+    }
+    const groups = statusRes.events?.contractEventsXdr ?? [];
+    const wantNonce = expectedNonceHex?.toLowerCase();
+    for (const group of groups) {
+      for (const ev of group) {
+        const cidBuf = ev.contractId;
+        if (!cidBuf) continue;
+        const cid = Address.fromScAddress(
+          xdr.ScAddress.scAddressTypeContract(cidBuf)
+        ).toString();
+        if (cid !== this.contractId) continue;
+
+        const body = ev.body.v0;
+        const topics = body.topics.map((t: xdr.ScVal) => {
+          try {
+            return scValToNative(t);
+          } catch {
+            return null;
+          }
+        });
+        if (topics[0] !== "x402_payment_event") continue;
+        if (
+          expectedPolicyId !== undefined &&
+          BigInt(topics[1] as bigint | number | string) !== expectedPolicyId
+        ) {
+          continue;
+        }
+        if (wantNonce !== undefined) {
+          const val = scValToNative(body.data) as Record<string, unknown> | null;
+          const nonceVal = val?.nonce;
+          if (!(nonceVal instanceof Uint8Array)) continue;
+          const gotNonce = Buffer.from(nonceVal).toString("hex").toLowerCase();
+          if (gotNonce !== wantNonce) continue;
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   async createPolicy(params: {
@@ -392,6 +443,19 @@ export class OrbitGuardVaultClient {
       nativeToScVal(params.perTxLimitStroops, { type: "i128" }),
       nativeToScVal(params.dailyLimitStroops, { type: "i128" }),
       nativeToScVal(params.expiresAtUnix ?? 0n, { type: "u64" })
+    );
+    return this.submitWrite<void>(params.owner, op);
+  }
+
+  async rotateAgent(params: {
+    owner: Keypair;
+    policyId: bigint;
+    newAgentPublicKey: string;
+  }): Promise<TxResult<void>> {
+    const op = this.contract.call(
+      "rotate_agent",
+      nativeToScVal(params.policyId, { type: "u64" }),
+      new Address(params.newAgentPublicKey).toScVal()
     );
     return this.submitWrite<void>(params.owner, op);
   }
